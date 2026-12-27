@@ -20,20 +20,39 @@ namespace PianAi {
        protected override AutomationControlType GetAutomationControlTypeCore(){return AutomationControlType.ListItem;}
     }
  }
+ // Simulate Qt removing the subtree from enumeration on close, while
+ // properties of a previously obtained element can still be queried.
+ internal sealed class FixtureMain:Window {
+    internal bool SuppressChildren;
+    protected override AutomationPeer OnCreateAutomationPeer(){return new MainPeer(this);}
+    sealed class MainPeer:WindowAutomationPeer {
+       readonly FixtureMain window;
+       internal MainPeer(FixtureMain w):base(w){window=w;}
+       protected override string GetClassNameCore(){return "mmui::MainWindow";}
+       protected override System.Collections.Generic.List<AutomationPeer> GetChildrenCore(){
+          return window.SuppressChildren?null:base.GetChildrenCore();
+       }
+    }
+    internal void CollapseTree(bool hidden){
+       SuppressChildren=hidden;
+       var peer=UIElementAutomationPeer.FromElement(this);
+       if(peer!=null){peer.ResetChildrenCache();peer.InvalidatePeer();}
+    }
+ }
  internal class SimulatedWindow {
     static Application app;
-    static Window w;
+    static FixtureMain w;
     static StackPanel list;
     static StubCell cell;
     static IntPtr hwnd;
     static ChangeFilter filter=new ChangeFilter();
     static WechatReader bridge=new WechatReader();
-    static async Task Read(string label,int expected,string phase){
+    static async Task Read(string label,int expected,string phase,bool linked=false){
        await Task.Delay(200);
        ChatSnapshot state=await Task.Run(()=>bridge.Scan("小满",new IntPtr[]{hwnd},true));
        int d=filter.Delta(state.Row);
-       Console.WriteLine("{0}: {1}, delta {2}, background {3}",label,state.Phase,d,state.Hidden);
-       if(state.Phase!=phase || d!=expected)throw new Exception(label+" incorrect");
+       Console.WriteLine("{0}: {1}, delta {2}, background {3}, direct {4}, unlinked tray {5}",label,state.Phase,d,state.Hidden,state.Linked,state.TrayWindow!=IntPtr.Zero);
+       if(state.Phase!=phase || d!=expected || state.Linked!=linked)throw new Exception(label+" incorrect");
     }
     [STAThread]static void Main(){
        app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -41,7 +60,7 @@ namespace PianAi {
        list.Children.Add(new StubCell("小满家人群","小满家人群\n[13条]\n小满: tonight"));
        cell=new StubCell("小满","小满\n[2条]\nold\n16:00");list.Children.Add(cell);
        var container=new GroupBox{Content=list};AutomationProperties.SetAutomationId(container,"session_list");
-       w=new Window{Title="PianAi — local synthetic fixture",Content=container,Width=320,Height=260,ShowInTaskbar=false,ShowActivated=false,WindowStyle=WindowStyle.None,Left=-6000,Top=-6000};
+       w=new FixtureMain{Title="PianAi — local synthetic fixture",Content=container,Width=320,Height=260,ShowInTaskbar=false,ShowActivated=false,WindowStyle=WindowStyle.None,Left=-6000,Top=-6000};
        w.Loaded+=async (o,e)=>{
           try{
             hwnd=new WindowInteropHelper(w).Handle;
@@ -65,6 +84,43 @@ namespace PianAi {
             await Read("duplicate blocks",0,"duplicate");
             list.Children.RemoveAt(2);list.Children.RemoveAt(1);
             await Read("group only",0,"missing");
+            list.Children.Add(cell);
+            w.Show();w.WindowState=WindowState.Normal;
+            await Read("reattach visible list",0,"ready");
+            w.CollapseTree(true);
+            await Task.Delay(150);
+            var between=await Task.Run(()=>bridge.Scan("小满",new IntPtr[]{hwnd},true));
+            if(between.Row!=null || between.Anchored || between.Linked)throw new Exception("premature read while hiding");
+            Console.WriteLine("transitional loss has no reading");
+            w.Hide();
+            AutomationProperties.SetName(cell,"小满\n[2条]\nfirst in tray\n16:07");
+            await Read("tray with no tree",2,"ready",true);
+            await Read("same live value",0,"ready",true);
+            AutomationProperties.SetName(cell,"小满\n[3条]\nsecond in tray\n16:08");
+            await Read("second update in tray",1,"ready",true);
+            var cold=await Task.Run(()=>new WechatReader().Scan("小满",new[]{hwnd},true));
+            if(cold.Phase=="ready" || cold.Row!=null || cold.TrayWindow!=hwnd)throw new Exception("cold tray must not manufacture a row");
+            Console.WriteLine("cold tray has no cached content");
+            AutomationProperties.SetAutomationId(cell,"session_item_小满家人群");
+            await Read("recycled element rejected",0,"unavailable");
+            AutomationProperties.SetAutomationId(cell,"session_item_小满");
+            await Read("discarded element stays invalid",0,"unavailable");
+            w.CollapseTree(false);w.Show();await Read("new baseline",0,"ready");
+            w.CollapseTree(true);w.Hide();
+            var stale=await Task.Run(()=>bridge.Scan("小满",new[]{hwnd},true,()=>false));
+            if(stale.Row!=null || stale.Linked)throw new Exception("revoked link leaked");
+            await Read("revocation clears saved row",0,"unavailable");
+            w.CollapseTree(false);w.Show();await Read("rebind original",0,"ready");
+            w.CollapseTree(true);w.Hide();
+            var other=await Task.Run(()=>bridge.Scan("小满2",new[]{hwnd},true));
+            if(other.Row!=null || other.Linked)throw new Exception("wrong row");
+            await Read("contact change drops saved row",0,"unavailable");
+            w.CollapseTree(false);w.Show();await Read("reconnect",0,"ready");
+            w.CollapseTree(true);w.Hide();
+            var stopped=await Task.Run(()=>bridge.Scan("小满",new IntPtr[0],false));
+            if(stopped.Row!=null || stopped.Phase!="waiting")throw new Exception("wrong client state");
+            await Read("exit forgets link",0,"unavailable");
+            await Task.Run(()=>bridge.Clear());
             Console.WriteLine("PASS UI Automation synthetic transitions.");app.Shutdown(0);
           } catch(Exception x){Console.WriteLine(x.GetType().Name+" "+x.Message);app.Shutdown(1);}
        };

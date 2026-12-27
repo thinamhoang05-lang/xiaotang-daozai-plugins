@@ -66,12 +66,17 @@ namespace PianAi {
              if(service.Apply(new Preferences())){LoadFields();Tell("已清除本机选择。");}else Tell("未能清除，请检查目录权限。");
           }
        });
-       On("MinWx",async ()=>{
-         var p=service.GetSettings();
-         if(!p.Active || p.Contact=="")return;
-         var task=Task.Run(()=>{try{return WechatReader.MinimizeTarget(p.Contact);}catch{return false;}});
-         bool done=await Task.WhenAny(task,Task.Delay(2600))==task && task.Result;
-         Tell(done?"已收起微信，仍可从任务栏恢复。":"请手动最小化微信主窗口。");
+       On("RecoverTray",async ()=>{
+          if(opening)return;
+          opening=true;C<Button>("RecoverTray").IsEnabled=false;
+          try{
+             bool success=await Task.Run(()=>service.RecoverHidden());
+             for(int i=0;success && i<16 && !service.GetState().ListReady;i++)await Task.Delay(160);
+             var current=service.GetState();
+             Update(current);
+             if(current.Active && current.Host)Tell(current.Anchored?"已连接，微信可以点 × 收到托盘。":
+                current.ListReady?"已匹配会话。":"双击微信托盘图标，确认指定会话出现在聊天列表中。");
+          }finally{opening=false;C<Button>("RecoverTray").IsEnabled=true;}
        });
        On("Permit",async()=>{bool ok=await WindowsReader.Ask();Tell(ok?"Windows 已允许通知访问。":"请在 Windows 隐私设置中允许通知访问，或只使用会话列表。");});
        C<CheckBox>("Toast").Click+=(s,e)=>Update(service.GetState());
@@ -96,10 +101,11 @@ namespace PianAi {
        C<CheckBox>("Toast").IsChecked=p.UseToast;
     }
     void Save(){
-       var p=service.GetSettings();
+       var p=service.GetSettings();var previous=p.Copy();
        string who=C<TextBox>("Target").Text.Trim();if(who!="")p.Contact=who;
        if(!MatchRules.Valid(p.Contact)){Tell("请填写完整的微信备注名。");C<TextBox>("Target").Focus();return;}
        p.Active=true;p.Preview=C<CheckBox>("Preview").IsChecked==true;p.UseToast=C<CheckBox>("Toast").IsChecked==true;
+       if(previous.Active && previous.Contact==p.Contact && previous.Preview==p.Preview && previous.UseToast==p.UseToast){LoadFields();Tell("设置已保存。");return;}
        if(!service.Apply(p)){Tell("无法保存，请把完整文件夹放在可写的本机目录。");return;}
        LoadFields();
        Update(service.GetState());
@@ -123,23 +129,49 @@ namespace PianAi {
     internal void Update(State s){
        bool linked=s.Plugin=="ready";
        bool host=s.Host;
-       bool source=host||File.Exists(Path.Combine(Island.StandardHome,"plugin-notices",Island.Id+".json"));
+       bool source=host||s.SourceFound;
        bool alert=false;
        string title="只等一个人的消息",desc="有来信时在岛上轻轻提醒，其余时间留给视频。";
        switch(s.Phase){
          case "paused":title="提醒已暂停";desc="恢复时从新消息开始，暂停期间的消息不会补发。";break;
          case "warm":title="正在连接微信";desc="正在检查会话列表，首次连接只记住当前未读数。";break;
          case "toast":title="系统通知已接通";desc="会话列表暂不可用，依靠微信发送给 Windows 的新通知。";break;
-         case "system":title="等待微信系统通知";desc="还无法确认微信会推送通知。请回到微信聊天列表，再用最小化收起。";alert=true;break;
-         case "unavailable":case "silent":title="暂时看不到会话列表";desc="打开微信并切回聊天列表，再点最小化。退出微信后无法接收提醒。";alert=true;break;
+         case "system":title="尚未连上微信";desc="请打开微信的聊天列表，等待会话匹配。暂未收到可用的系统通知。";alert=true;break;
+         case "unavailable":case "silent":title="等待连接会话";desc="打开微信主窗口并切回聊天列表，偏爱会自动重新连接。";alert=true;break;
          case "install":case "enable":case "grant":title="等你接入岛仔";desc="请完成下方第一步，再测试偏爱提醒。";alert=true;break;
          case "offline":case "host":title="等待岛仔授权";desc="在「消息提醒」里授权本机通知来源，偏爱将自动连接。";alert=true;break;
          case "waiting":title="等待微信登录";desc="启动电脑版微信并登录，偏爱会自动重试。";break;
          case "duplicate":title="找到多个同名会话";desc="已暂停本次匹配。请给联系人设置一个独有备注。";alert=true;break;
          case "disabled":title="通知总开关已关闭";desc="在岛仔设置里打开消息提醒总开关即可恢复。";alert=true;break;
          case "missing":title="还没找到这个会话";desc="核对备注，让该聊天出现在微信主窗口的最近列表。无需打开对话。";alert=true;break;
-         case "ready":title=s.Recent?"刚收到新消息":"正在等来信";desc=s.Hidden?"微信已收起，会话列表仍可读取。":"已匹配 1 个会话。切到其他聊天后收起微信，便于识别新增未读。";break;
+         case "ready":
+            title=s.Recent?"刚收到新消息":s.Linked?"托盘中 · 正在等来信":"正在等来信";
+            desc=s.Linked?"已连接指定会话，新增未读会提醒。":s.Hidden?"微信已收起，指定会话仍可读取。":
+               s.Anchored?"已匹配 1 个会话。现在可以点微信的 ×。":"已匹配 1 个会话，正在检查未读变化。";break;
        }
+       if(s.Active && s.TrayHidden && s.Host && s.Phase!="toast"){
+          title="还没连上指定会话";alert=true;
+          desc="打开微信聊天列表，等这里显示「正在等来信」后点 ×。";
+       }
+       if(s.Active && s.Host && s.DeliveryFailed && s.ListReady){
+          title="上次提醒未送达";alert=true;
+          desc="会话已连接。请用下方的「测试提醒」检查岛仔是否接收。";
+       }
+       Visible("RecoverTray",s.Active&&s.TrayHidden&&s.Host);
+       string trayHint=s.Linked?"微信在托盘中，指定会话的未读数仍可读取。":
+          s.Anchored?"已连接。微信自动标为已读的消息不会触发提醒。":
+          s.ListReady?"已匹配会话，暂时无法保留托盘连接。":
+          "先让指定会话出现在微信聊天列表中，连接后再点 ×。";
+       Txt("TrayHint",s.Active?trayHint:"连接后，微信收进托盘时仍会检查指定会话的未读变化。");
+       bool receipt=s.Active && s.Host && (s.DeliveryFailed||s.AcknowledgedMs>=0);
+       Visible("Receipt",receipt);
+       if(receipt){
+          Txt("Receipt",s.DeliveryFailed?"上次提醒未送达，请检查岛仔连接。":
+              "上次提醒已送达岛仔 · 从检测到确认用时 "+s.AcknowledgedMs+" 毫秒");
+          C<TextBlock>("Receipt").Foreground=Color(s.DeliveryFailed?"#F6C780":"#8DE6BB");
+       }
+       Visible("PluginInfo",!linked);
+       Visible("SourceInfo",!host);
        Txt("Headline",title);Txt("Caption",desc);
        C<System.Windows.Shapes.Ellipse>("Dot").Fill=Color(alert?"#F6C780":s.Phase=="ready"||s.Phase=="toast"?"#8DE6BB":"#C9ADFE");
        Txt("StepOne",linked?"✓   插件已连接":s.Plugin=="grant"?"1   授权插件数据源":s.Plugin=="enable"?"1   启用偏爱":"1   添加插件");
@@ -157,7 +189,7 @@ namespace PianAi {
        Visible("Pause",s.Bound);Visible("Forget",s.Bound);
        C<Button>("Pause").Content=s.Active?"暂停":"恢复";
        C<Button>("Save").Content=s.Active?"保存设置":"保存并开启";
-       Visible("MinWx",s.ListReady&&s.Active);
+       Visible("Extra",s.ListReady&&s.Active);
        Txt("ExtraText",s.ListReady&&s.Active?"点 × 收进托盘，右键心形图标可退出。":"不保存聊天记录。点 × 收进托盘，右键心形图标可退出。");
        if(DateTime.Now>=hintExpiry){
           string msg=s.ReadError?"无法解密旧配置，请重新填写本机备注。":!s.Serving?"插件状态端口不可用，请退出多开的接入端。":s.Fullscreen&&s.AvoidBrowser?"看视频时请关「全屏时隐藏」和「常用浏览器」避让。":s.Fullscreen?"看全屏视频时，需在岛仔里关闭「全屏时隐藏」。":s.AvoidBrowser?"网页上只剩细线时，请关「常用浏览器」避让。":s.Active?"后台仅处理新消息，不会自动发送或回复。":"备注只保存到这台电脑，随时可以清除。";

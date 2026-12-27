@@ -174,6 +174,8 @@ namespace PianAi {
     private sealed class Seen {internal string Text,Channel;internal long Until;internal int Count;}
     readonly List<Seen> marks=new List<Seen>();
     Batch pending;
+    long lastSent=-10000;
+    internal long Due {get{return pending==null?long.MaxValue:pending.Due;}}
     internal void Add(string from,string brief,int n,long now){
        if(n<=0 || String.IsNullOrWhiteSpace(brief))return;
        marks.RemoveAll(x=>x.Until<now||x.Count<=0);
@@ -188,14 +190,20 @@ namespace PianAi {
        if(pending==null)pending=new Batch{Opened=now};
        pending.Count=Math.Min(999,pending.Count+n);
        pending.Brief=brief;
-       pending.Due=Math.Min(now+650,pending.Opened+1700);
+       // Flush an idle stream on the very same turn. Coalesce only the tail
+       // of a burst, with a bounded delay and space between provider notices.
+       // Reaching the same turn through both the list and a toast is still one notice.
+       if(pending.Opened-lastSent>=800)pending.Due=pending.Opened;
+       else pending.Due=Math.Min(pending.Opened+540,Math.Max(lastSent+390,now+125));
     }
     internal Batch Pop(long now){
        marks.RemoveAll(x=>x.Until<now || x.Count<=0);
        if(pending==null || now<pending.Due)return null;
        var b=pending;pending=null;
-       return now-b.Due>5000?null:b;
+       if(now-b.Due>5000)return null;
+       lastSent=now;
+       return b;
     }
-    internal void Reset(){pending=null;marks.Clear();}
+    internal void Reset(){pending=null;lastSent=-10000;marks.Clear();}
  }
 }

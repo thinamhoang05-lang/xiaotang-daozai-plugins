@@ -91,17 +91,18 @@
           </Style>
         </ScrollViewer.Resources>
         <StackPanel>
-          <Border CornerRadius="17" Padding="18,15" Margin="0,0,0,12">
+          <Border CornerRadius="17" Padding="18,13" Margin="0,0,0,10">
             <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,.8"><GradientStop Color="#39304D" Offset="0"/><GradientStop Color="#2C2939" Offset="1"/></LinearGradientBrush></Border.Background>
             <Grid>
               <Path HorizontalAlignment="Right" VerticalAlignment="Center" Stroke="#6A5885" StrokeThickness="1.25" Data="M3 19 C18 1 32 1 41 17 S64 32 79 10 M2 34 C18 16 32 16 41 32 S64 47 79 25"/>
               <Path HorizontalAlignment="Right" VerticalAlignment="Top" Fill="#DBC8FF" Data="M64 0 Q64 9 73 9 Q64 9 64 18 Q64 9 55 9 Q64 9 64 0Z M25 24 Q25 29 30 29 Q25 29 25 34 Q25 29 20 29 Q25 29 25 24Z" Margin="0,1,7,0"/>
-              <StackPanel Margin="0,0,76,0">
+              <StackPanel Margin="0,0,90,0">
                 <StackPanel Orientation="Horizontal">
                   <Ellipse x:Name="Dot" Fill="#C9ADFE" Height="8" Width="8" Margin="0,0,9,0"/>
                   <TextBlock x:Name="Headline" Text="只等一个人的消息" FontWeight="SemiBold" FontSize="17"/>
                 </StackPanel>
-                <TextBlock x:Name="Caption" Margin="0,6,0,0" Foreground="#DFD6EF" FontSize="12.5" LineHeight="19" Text="新消息在岛上出现，平时安静地收起。"/>
+                <TextBlock x:Name="Caption" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#DFD6EF" FontSize="12.5" LineHeight="19" Text="新消息在岛上出现，平时安静地收起。"/>
+                <Button x:Name="RecoverTray" Visibility="Collapsed" Content="打开微信并连接" AutomationProperties.Name="打开微信主窗口并重新连接" HorizontalAlignment="Left" Style="{StaticResource Link}" Margin="0,6,0,0" ToolTip="打开微信主窗口以识别指定会话，不切换聊天。"/>
               </StackPanel>
             </Grid>
           </Border>
@@ -119,7 +120,7 @@
                 </StackPanel>
                 <Button x:Name="CopyPath" Grid.Column="1" Padding="6,8" VerticalAlignment="Center" Content="复制路径"/>
               </Grid>
-              <Border Height="1" Background="#3A3842" Margin="0,10"/>
+              <Border Height="1" Background="#3A3842" Margin="0,8"/>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="95"/></Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,10,0" VerticalAlignment="Center">
@@ -158,16 +159,21 @@
                   <TextBlock x:Name="ToastHint" Style="{StaticResource Hint}" Text="用作微信列表不可用时的补充，只在本机处理。" Margin="0,2,0,0"/>
                 </StackPanel>
               </DockPanel>
+              <Border Height="1" Background="#3A3842" Margin="0,8,0,8"/>
+              <StackPanel>
+                <TextBlock Text="点 × 后的提醒" FontWeight="Medium"/>
+                <TextBlock x:Name="TrayHint" Style="{StaticResource Hint}" Text="连接后可直接点微信的 ×，偏爱会继续检查未读。" Margin="0,2,0,0"/>
+                <TextBlock x:Name="Receipt" Style="{StaticResource Hint}" Foreground="#8DE6BB" Visibility="Collapsed" Margin="0,3,0,0"/>
+              </StackPanel>
               <Button x:Name="Permit" Content="申请 Windows 通知访问" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,4,0,0"/>
             </StackPanel>
           </Border>
           <DockPanel Margin="2,8,0,0" x:Name="Extra">
-            <Button x:Name="MinWx" Style="{StaticResource Link}" DockPanel.Dock="Right" Content="收起微信到任务栏" Visibility="Collapsed"/>
             <TextBlock x:Name="ExtraText" Style="{StaticResource Hint}" Text="不保存聊天记录。点 × 收进托盘，右键心形图标可退出。"/>
           </DockPanel>
         </StackPanel>
       </ScrollViewer>
-      <TextBlock Grid.Row="2" x:Name="Feedback" Text="全屏视频时，请在岛仔里关闭「全屏时隐藏」。" FontSize="12" Foreground="#ECCFA5" Margin="1,11,0,0"/>
+      <TextBlock Grid.Row="2" x:Name="Feedback" TextWrapping="Wrap" Text="全屏视频时，请在岛仔里关闭「全屏时隐藏」。" FontSize="12" Foreground="#ECCFA5" Margin="1,11,0,0"/>
       <Grid Grid.Row="3" Margin="0,13,0,0">
         <Grid.ColumnDefinitions><ColumnDefinition Width="118"/><ColumnDefinition Width="94"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
         <Button x:Name="Test" Content="测试提醒" Height="42" ToolTip="发送一条模拟消息到岛仔，不向任何人发微信。"/>

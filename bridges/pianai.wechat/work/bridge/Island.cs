@@ -205,12 +205,12 @@ namespace PianAi {
        }
        return false;
     }
-    internal void Click(string session,IntPtr hwnd,Func<bool> valid){
+    internal void Click(string session,IntPtr hwnd,object gate,Func<bool> valid){
        var r=Call("poll_open");object value;
        if(!r.Flag("ok")||!r.TryGetValue("open",out value))return;
        Json open=value as Json;string id=open.Str("request_id");
        if(id.Length==0||id.Length>128)return;
-       bool ok=session!=""&&open.Str("session")==session&&valid()&&WechatReader.Open(hwnd);
+       bool ok=session!=""&&open.Str("session")==session&&valid()&&WechatReader.Open(hwnd,gate,valid);
        Call("ack_open",new Json{{"request_id",id},{"opened",ok}});
     }
  }

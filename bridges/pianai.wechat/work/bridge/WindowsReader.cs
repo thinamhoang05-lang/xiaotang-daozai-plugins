@@ -14,11 +14,11 @@ namespace PianAi {
  internal sealed class ChatSnapshot {
     internal string Phase="unavailable";
     internal Reading Row;
-    internal IntPtr Handle;
-    internal bool Hidden;
+    internal IntPtr Handle,TrayWindow;
+    internal bool Hidden,Linked,Anchored;
     internal bool IsRunning;
  }
- internal sealed class WechatReader {
+ internal sealed partial class WechatReader {
     IUIAutomation api;
     IntPtr matchedWindow;
     const int AutomationId=30011,ClassName=30012;
@@ -28,7 +28,6 @@ namespace PianAi {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder buf,int max);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd,int cmd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr hwnd,out int pid);
@@ -47,7 +46,7 @@ namespace PianAi {
                       string s=b.ToString();
                       if(!(s.StartsWith("Qt",StringComparison.Ordinal)&&s.EndsWith("QWindowIcon",StringComparison.Ordinal)) && s!="WeChatMainWndForPC" && s!="WeChatMainFrame")return true;
                       Rect r; if(!GetWindowRect(w,out r))return true;
-                      if((r.Right-r.Left>=250 && r.Bottom-r.Top>=200)||IsIconic(w)||w==previous)result.Add(w);
+                      if((r.Right-r.Left>=250 && r.Bottom-r.Top>=200)||IsIconic(w)||w==previous||!IsWindowVisible(w))result.Add(w);
                       return true;
                    },IntPtr.Zero);
                 }
@@ -70,10 +69,12 @@ namespace PianAi {
     }
     internal ChatSnapshot Scan(string who,IList<IntPtr> windows,bool running,Func<bool> active=null) {
        var snap=new ChatSnapshot{Phase=running?"unavailable":"waiting",IsRunning=running};
-       if(!running||!MatchRules.Valid(who))return snap;
+       if(!running||!MatchRules.Valid(who)){DropLink();return snap;}
        if(api==null)api=new CUIAutomation();
        IUIAutomationCondition listById=null,cellById=null,cellByType=null,filter=null;
-       int found=0;
+       int found=0,mainCount=0;
+       IntPtr hiddenRoot=IntPtr.Zero;
+       bool canLink=false,hasList=false,uncertain=false;
        try {
           listById=api.CreatePropertyCondition(AutomationId,"session_list");
           cellById=api.CreatePropertyCondition(AutomationId,"session_item_"+who);
@@ -84,52 +85,128 @@ namespace PianAi {
              try {
                root=api.ElementFromHandle(w);
                if(root==null)continue;
+               bool visible=IsWindowVisible(w);
+               bool main=root.CurrentClassName=="mmui::MainWindow";
+               if(main){
+                  mainCount++;
+                  if(!visible || IsIconic(w))hiddenRoot=w;
+               }
                list=root.FindFirst(Below,listById);
-               bool hidden=!IsWindowVisible(w)||IsIconic(w);
+               bool hidden=!visible||IsIconic(w);
                // Some minimized Qt trees drop the list wrapper but still expose the exact cell.
                // Keep the same class, complete ID and name checks. Never substitute a cached value.
-               if(list==null&&!hidden)continue;
+               if(list==null && !main)continue;
+               if(list!=null)hasList=true;
                if(list!=null&&found==0 && snap.Phase!="silent")snap.Phase="missing";
                cells=(list??root).FindAll(Below,filter);
                if(cells==null||cells.Length==0)continue;
                found+=cells.Length;
-               if(found>1){snap.Phase="duplicate";snap.Row=null;snap.Handle=IntPtr.Zero;return snap;}
+               if(found>1){DropLink();snap.Phase="duplicate";snap.Row=null;snap.Handle=IntPtr.Zero;return snap;}
                cell=cells.GetElement(0);
                string check=cell.CurrentAutomationId;
-               if(check!="session_item_"+who || (active!=null && !active()))continue;
+               if(check!="session_item_"+who || cell.CurrentClassName!="mmui::ChatSessionCell" ||
+                  cell.CurrentProcessId!=root.CurrentProcessId || (active!=null && !active()))continue;
                string label=cell.CurrentName, help=cell.CurrentHelpText;
                // Recheck if the list moved while it was being read.
-               if(cell.CurrentAutomationId!=check || (active!=null && !active()))continue;
+               if(cell.CurrentAutomationId!=check || cell.CurrentClassName!="mmui::ChatSessionCell" ||
+                  cell.CurrentProcessId!=root.CurrentProcessId || (active!=null && !active()))continue;
                var reading=MatchRules.Row(who,check,label,help);
                if(reading==null){snap.Phase="silent";continue;}
                snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=hidden;
-             }catch(COMException){}catch(InvalidComObjectException){}finally{
+               if(main && list!=null){
+                  Link(w,root,ref cell);canLink=cell==null;
+               }
+             }catch(COMException){uncertain=true;}catch(InvalidComObjectException){uncertain=true;}finally{
                Release(cell);Release(cells);Release(list);Release(root);
              }
           }
        }finally{ Release(filter);Release(cellByType);Release(cellById);Release(listById); }
+       if(active!=null && !active()){
+          DropLink();return new ChatSnapshot{IsRunning=running};
+       }
+       if(mainCount>1 || !windows.Contains(linkedWindow))DropLink();
+       else if(!canLink){
+          // Qt can remove the children just before Windows marks the owner
+          // hidden. During this transition retain the handle briefly, without
+          // reading it while the window is still visible.
+          bool absent=!hasList && found==0 && snap.Row==null;
+          if(!uncertain && mainCount==1 && absent && hiddenRoot==linkedWindow){
+             if(TryLinked(hiddenRoot,who,active,snap))return snap;
+             DropLink();
+          }else if(!absent || !LinkGrace())DropLink();
+       }
+       snap.Anchored=canLink && linkedCell!=null;
+       if(mainCount==1 && hiddenRoot!=IntPtr.Zero && !hasList && snap.Row==null && snap.Phase!="duplicate"){
+          snap.TrayWindow=hiddenRoot;snap.Hidden=true;
+       }
        return snap;
     }
-    internal static bool Activate(IntPtr handle){
-       if(handle==IntPtr.Zero)return false;
-       int pid;GetWindowThreadProcessId(handle,out pid);
-       try{using(var p=Process.GetProcessById(pid)){
-          if(p.SessionId!=OwnSession || !WechatIdentity.CheckWindowProcess(p) || !(p.ProcessName.Equals("Weixin",StringComparison.OrdinalIgnoreCase)||p.ProcessName.Equals("WeChat",StringComparison.OrdinalIgnoreCase)))return false;
-       }}catch{return false;}
-       // This path is reachable only after the user has clicked the island action.
-       if(IsIconic(handle)||!IsWindowVisible(handle)){ShowWindowAsync(handle,9);Thread.Sleep(110);}
-       SetForegroundWindow(handle);Thread.Sleep(75);
-       return GetForegroundWindow()==handle;
+    // Only an explicit click in the local settings can request a visible
+    // window. Ask the verified client itself to show its main window. A
+    // successful request alone says nothing about whether the row is readable.
+    internal static bool ShowForLink(IntPtr expected,object gate,Func<bool> allowed){
+       if(expected==IntPtr.Zero || gate==null || allowed==null || !allowed())return false;
+       IUIAutomation check=null;
+       IUIAutomationElement main=null;
+       IUIAutomationWindowPattern pattern=null;
+       try{
+          bool running;var list=Windows(out running,expected);
+          if(!running||!list.Contains(expected))return false;
+          check=new CUIAutomation();
+          int pid;
+          if(GetWindowThreadProcessId(expected,out pid)==0 || pid<=0)return false;
+          foreach(var h in list){
+             IUIAutomationElement root=null;
+             try{
+                root=check.ElementFromHandle(h);
+                if(root!=null && root.CurrentClassName=="mmui::MainWindow"){
+                   if(h!=expected || main!=null || root.CurrentProcessId!=pid)return false;
+                   main=root;root=null;
+                }
+             }finally{Release(root);}
+          }
+          if(main==null)return false;
+          pattern=main.GetCurrentPattern(10009) as IUIAutomationWindowPattern;
+          if(pattern==null)return false;
+          using(var process=Process.GetProcessById(pid)){
+             if(process.SessionId!=OwnSession || !WechatIdentity.CheckWindowProcess(process))return false;
+             lock(gate){
+                int current;
+                if(!allowed() || process.HasExited || GetWindowThreadProcessId(expected,out current)==0 ||
+                   current!=pid || (IsWindowVisible(expected) && !IsIconic(expected)))return false;
+                pattern.SetWindowVisualState(WindowVisualState.WindowVisualState_Normal);
+             }
+          }
+          return true;
+       }catch{return false;}
+       finally{Release(pattern);Release(main);Release(check);}
     }
-    internal static bool Open(IntPtr handle) {
-       if(handle!=IntPtr.Zero)return Activate(handle);
-       bool running;var windows=Windows(out running);
-       return windows.Count==1 && Activate(windows[0]);
-    }
-    internal static bool MinimizeTarget(string who){
-       var r=new WechatReader().Check(who);
-       if(r.Phase!="ready"||r.Handle==IntPtr.Zero||!IsWindowVisible(r.Handle))return false;
-       return IsIconic(r.Handle)||ShowWindowAsync(r.Handle,6);
+    // Only called for an authenticated island click on the current session.
+    internal static bool Open(IntPtr handle,object gate,Func<bool> allowed) {
+       if(gate==null || allowed==null || !allowed())return false;
+       try{
+          bool running;var windows=Windows(out running,handle);
+          if(!running || windows.Count==0)return false;
+          if(handle==IntPtr.Zero && windows.Count==1)handle=windows[0];
+          if(handle==IntPtr.Zero || !windows.Contains(handle))return false;
+          int pid;
+          if(GetWindowThreadProcessId(handle,out pid)==0 || pid<=0)return false;
+          using(var p=Process.GetProcessById(pid)){
+             if(p.SessionId!=OwnSession || !WechatIdentity.CheckWindowProcess(p))return false;
+             if(IsIconic(handle)||!IsWindowVisible(handle)){
+                if(!ShowForLink(handle,gate,allowed))return false;
+                for(int i=0;i<12 && (IsIconic(handle)||!IsWindowVisible(handle));i++)Thread.Sleep(40);
+             }
+             lock(gate){
+                int current;
+                if(!allowed() || p.HasExited || GetWindowThreadProcessId(handle,out current)==0 ||
+                   pid!=current || IsIconic(handle) || !IsWindowVisible(handle))return false;
+                SetForegroundWindow(handle);
+             }
+          }
+          Thread.Sleep(65);
+          return GetForegroundWindow()==handle;
+       }catch{return false;}
     }
  }
  internal sealed class ToastRead {
