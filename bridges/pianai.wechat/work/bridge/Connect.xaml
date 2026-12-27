@@ -1,0 +1,179 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="偏爱 · 岛仔插件" Width="544" Height="762" WindowStartupLocation="CenterScreen" WindowStyle="None" ResizeMode="NoResize" Background="Transparent" AllowsTransparency="True" UseLayoutRounding="True" SnapsToDevicePixels="True" FontFamily="Microsoft YaHei UI" FontSize="13" Foreground="#F4F2F9" TextOptions.TextFormattingMode="Display" TextOptions.TextRenderingMode="ClearType">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Detail" Color="#B6B4C4"/>
+    <Style TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="#F2EFFA"/>
+      <Setter Property="Background" Value="#38363F"/>
+      <Setter Property="Padding" Value="14,9"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Face" CornerRadius="10" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".85"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".66"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value=".5"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Face" Property="BorderThickness" Value="1"/><Setter TargetName="Face" Property="BorderBrush" Value="#D6C3FF"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Link" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#CCB4FF"/><Setter Property="Padding" Value="4,6"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Border x:Name="Track" Width="41" Height="24" CornerRadius="12" Background="#62616D">
+              <Ellipse x:Name="Thumb" HorizontalAlignment="Left" Margin="3" Width="18" Height="18" Fill="White"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="Track" Property="Background" Value="#9973DB"/><Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value=".86"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Track" Property="BorderThickness" Value="1"/><Setter TargetName="Track" Property="BorderBrush" Value="#D6C3FF"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Card" TargetType="Border"><Setter Property="Padding" Value="17,12"/><Setter Property="CornerRadius" Value="16"/><Setter Property="Background" Value="#24232B"/><Setter Property="BorderBrush" Value="#34333D"/><Setter Property="BorderThickness" Value="1"/></Style>
+    <Style x:Key="Hint" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Foreground" Value="{StaticResource Detail}"/><Setter Property="FontSize" Value="12"/><Setter Property="LineHeight" Value="19"/></Style>
+  </Window.Resources>
+  <Border CornerRadius="23" BorderBrush="#474451" Background="#19191F" BorderThickness="1" Margin="9">
+    <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="2" Opacity=".30"/></Border.Effect>
+    <Grid Margin="22,0,22,18">
+      <Grid.RowDefinitions><RowDefinition Height="73"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid x:Name="Drag" Background="Transparent">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <Grid Width="40" Height="40" Margin="0,0,12,0">
+            <Ellipse Fill="#C0A4FF"/>
+            <Path Fill="#2C2042" Data="M19 31 Q7 22 7 15 C7 8 15 7 19 13 C21 10 23 9 26 10 C33 13 32 21 19 31Z"/>
+            <Path Fill="White" Data="M29 4 Q29 10 35 10 Q29 10 29 16 Q29 10 23 10 Q29 10 29 4Z"/>
+          </Grid>
+          <TextBlock FontSize="23" FontWeight="SemiBold" Text="偏爱"/>
+          <Border Background="#332C44" CornerRadius="6" Padding="8,3" Margin="10,1,0,0" VerticalAlignment="Center"><TextBlock FontSize="11" Foreground="#D8C5FF" Text="岛仔插件"/></Border>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+          <Button x:Name="Min" Background="Transparent" Padding="10,10" ToolTip="最小化" AutomationProperties.Name="最小化"><Path Data="M0 6H13" Stroke="#D1CFDC" StrokeThickness="1.45" Height="12"/></Button>
+          <Button x:Name="Hide" Background="Transparent" Padding="10,10" ToolTip="收起到托盘" AutomationProperties.Name="收起到托盘"><Path Data="M1 1L12 12 M1 12L12 1" Stroke="#D1CFDC" StrokeThickness="1.5" Height="13"/></Button>
+        </StackPanel>
+      </Grid>
+      <ScrollViewer x:Name="Page" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+        <ScrollViewer.Resources>
+          <Style TargetType="{x:Type ScrollBar}">
+            <Setter Property="Width" Value="8"/>
+            <Setter Property="Margin" Value="4,4,0,4"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                  <Grid Background="Transparent">
+                    <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical" ViewportSize="{TemplateBinding ViewportSize}">
+                      <Track.Thumb><Thumb>
+                        <Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="3" Background="#656072"/></ControlTemplate></Thumb.Template>
+                      </Thumb></Track.Thumb>
+                    </Track>
+                  </Grid>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </ScrollViewer.Resources>
+        <StackPanel>
+          <Border CornerRadius="17" Padding="18,15" Margin="0,0,0,12">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,.8"><GradientStop Color="#39304D" Offset="0"/><GradientStop Color="#2C2939" Offset="1"/></LinearGradientBrush></Border.Background>
+            <Grid>
+              <Path HorizontalAlignment="Right" VerticalAlignment="Center" Stroke="#6A5885" StrokeThickness="1.25" Data="M3 19 C18 1 32 1 41 17 S64 32 79 10 M2 34 C18 16 32 16 41 32 S64 47 79 25"/>
+              <Path HorizontalAlignment="Right" VerticalAlignment="Top" Fill="#DBC8FF" Data="M64 0 Q64 9 73 9 Q64 9 64 18 Q64 9 55 9 Q64 9 64 0Z M25 24 Q25 29 30 29 Q25 29 25 34 Q25 29 20 29 Q25 29 25 24Z" Margin="0,1,7,0"/>
+              <StackPanel Margin="0,0,76,0">
+                <StackPanel Orientation="Horizontal">
+                  <Ellipse x:Name="Dot" Fill="#C9ADFE" Height="8" Width="8" Margin="0,0,9,0"/>
+                  <TextBlock x:Name="Headline" Text="只等一个人的消息" FontWeight="SemiBold" FontSize="17"/>
+                </StackPanel>
+                <TextBlock x:Name="Caption" Margin="0,6,0,0" Foreground="#DFD6EF" FontSize="12.5" LineHeight="19" Text="新消息在岛上出现，平时安静地收起。"/>
+              </StackPanel>
+            </Grid>
+          </Border>
+          <Border Style="{StaticResource Card}" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel>
+                <Button x:Name="Island" Style="{StaticResource Link}" DockPanel.Dock="Right" Content="打开岛仔  ↗"/>
+                <TextBlock Text="连接岛仔" FontWeight="SemiBold" FontSize="15"/>
+              </DockPanel>
+              <Grid Margin="0,7,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="95"/></Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,10,0" VerticalAlignment="Center">
+                  <TextBlock x:Name="StepOne" Text="1   添加插件" FontWeight="Medium"/>
+                  <TextBlock x:Name="PluginInfo" Style="{StaticResource Hint}" Margin="0,3,0,0" Text="在「插件 → 已安装 → 开发者工具」选择「安装本地插件」，粘贴清单路径并启用。"/>
+                </StackPanel>
+                <Button x:Name="CopyPath" Grid.Column="1" Padding="6,8" VerticalAlignment="Center" Content="复制路径"/>
+              </Grid>
+              <Border Height="1" Background="#3A3842" Margin="0,10"/>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="95"/></Grid.ColumnDefinitions>
+                <StackPanel Margin="0,0,10,0" VerticalAlignment="Center">
+                  <TextBlock x:Name="StepTwo" Text="2   授权本机通知" FontWeight="Medium"/>
+                  <TextBlock x:Name="SourceInfo" Style="{StaticResource Hint}" Margin="0,3,0,0" Text="消息提醒 → 本机通知来源。填写来源 ID，显示名称填「偏爱」，点击「授权来源」。"/>
+                </StackPanel>
+                <Button x:Name="CopyId" Grid.Column="1" Padding="6,8" VerticalAlignment="Center" Content="复制 ID"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+          <Border Style="{StaticResource Card}">
+            <StackPanel>
+              <DockPanel>
+                <Button Style="{StaticResource Link}" x:Name="Forget" Content="清除联系人" DockPanel.Dock="Right" Visibility="Collapsed"/>
+                <TextBlock Text="微信备注名" FontSize="15" FontWeight="SemiBold"/>
+              </DockPanel>
+              <Border x:Name="EditBorder" BorderThickness="1" CornerRadius="10" Background="#18181F" BorderBrush="#484653" Padding="10,0" Margin="0,10,0,0" Height="41">
+                <Grid>
+                  <TextBox x:Name="Target" AutomationProperties.Name="微信备注名" MaxLength="80" Background="Transparent" BorderThickness="0" Foreground="White" VerticalContentAlignment="Center" FontSize="14" CaretBrush="White" SelectionBrush="#8460CC" Padding="0"/>
+                  <TextBlock x:Name="Hint" IsHitTestVisible="False" Foreground="#9995A8" Text="和电脑微信聊天列表里的名字完全一致"/>
+                </Grid>
+              </Border>
+              <TextBlock Style="{StaticResource Hint}" Text="只匹配完整名称。建议用独有的备注，避免重名。" Margin="0,5,0,8"/>
+              <DockPanel Margin="0,4,0,4">
+                <CheckBox x:Name="Preview" DockPanel.Dock="Right" AutomationProperties.Name="在岛上预览消息" Margin="12,0,0,0"/>
+                <StackPanel>
+                  <TextBlock Text="在岛上预览消息"/>
+                  <TextBlock x:Name="PreviewHint" Style="{StaticResource Hint}" Text="关闭后只提示来信，不显示姓名和内容。" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+              <Border Height="1" Background="#3A3842" Margin="0,6,0,9"/>
+              <DockPanel>
+                <CheckBox x:Name="Toast" DockPanel.Dock="Right" AutomationProperties.Name="同时检查 Windows 通知" Margin="12,0,0,0"/>
+                <StackPanel>
+                  <TextBlock Text="同时检查 Windows 通知"/>
+                  <TextBlock x:Name="ToastHint" Style="{StaticResource Hint}" Text="用作微信列表不可用时的补充，只在本机处理。" Margin="0,2,0,0"/>
+                </StackPanel>
+              </DockPanel>
+              <Button x:Name="Permit" Content="申请 Windows 通知访问" Style="{StaticResource Link}" HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,4,0,0"/>
+            </StackPanel>
+          </Border>
+          <DockPanel Margin="2,8,0,0" x:Name="Extra">
+            <Button x:Name="MinWx" Style="{StaticResource Link}" DockPanel.Dock="Right" Content="收起微信到任务栏" Visibility="Collapsed"/>
+            <TextBlock x:Name="ExtraText" Style="{StaticResource Hint}" Text="不保存聊天记录。点 × 收进托盘，右键心形图标可退出。"/>
+          </DockPanel>
+        </StackPanel>
+      </ScrollViewer>
+      <TextBlock Grid.Row="2" x:Name="Feedback" Text="全屏视频时，请在岛仔里关闭「全屏时隐藏」。" FontSize="12" Foreground="#ECCFA5" Margin="1,11,0,0"/>
+      <Grid Grid.Row="3" Margin="0,13,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="118"/><ColumnDefinition Width="94"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Button x:Name="Test" Content="测试提醒" Height="42" ToolTip="发送一条模拟消息到岛仔，不向任何人发微信。"/>
+        <Button x:Name="Pause" Grid.Column="1" Content="暂停" Margin="10,0,0,0" Visibility="Collapsed"/>
+        <Button x:Name="Save" Grid.Column="2" Content="保存并开启" Margin="10,0,0,0" FontSize="14" FontWeight="SemiBold" Foreground="#241939" Background="#C4A7FF"/>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>
