@@ -106,29 +106,130 @@ namespace PianAi {
           catch(IOException){Check(true,"peer rejected by disconnect");}
        }
     }
-    static void MockHost(string root){
-       var d=Path.Combine(root,"plugin-notices");Directory.CreateDirectory(d);
-       var path=Path.Combine(d,Island.Id+".json");var tmp=Guid.NewGuid().ToString("N");
-       var socket=new TcpListener(IPAddress.Loopback,0);socket.Start();
-       int port=((IPEndPoint)socket.LocalEndpoint).Port;
-       Action<string> set=(host)=>File.WriteAllText(path,Codec.Pack(new{version=1,source=Island.Id,host=host,port=port,token=tmp}));
-       set("192.0.2.1");
-       var h=new Island(root,c=>true);
-       Check(h.Call("status")==null,"loopback only");
-       set("127.0.0.1");
-       var fake=Task.Run(()=>{
-          Json prev=null;
-          for(int i=0;i<3;i++)using(var c=socket.AcceptTcpClient())using(var io=c.GetStream()){
-             var req=Codec.Parse(Wire.Line(io,4096));
-             if(req.Str("token")!=tmp || req.Str("source")!=Island.Id)throw new Exception("transport shape");
-             if(i==0 && req.Str("method")!="status")throw new Exception("status first");
-             if(i==1)prev=req;
-             if(i==2 && (prev.Str("id")!=req.Str("id")||req.Str("method")!="notify"||req.ContainsKey("markdown")||Codec.Pack(req).Contains("小秘密")))throw new Exception("privacy or idempotence");
-             Wire.Send(io,(i==1?"{\"ok\":false,\"error\":\"busy\"}":"{\"ok\":true,\"preview\":false}")+"\n");
-          }
+    static void Sources(){
+       var sink=new ToastRead();
+       int reads=0;
+       Func<string,bool> trusted=app=>app=="fixture.verified";
+       Func<System.Collections.Generic.IEnumerable<string>> body=()=>{reads++;return new[]{"青禾","周末见"};};
+       Check(!WindowsReader.Consume(sink,"青禾","微信","fixture.other",trusted,()=>true,body)
+           && reads==0 && !sink.FoundWeChat && sink.Fresh.Count==0,"same name: reject before title");
+       Check(!WindowsReader.Consume(sink,"青禾","Weixin","",trusted,()=>true,body)&&reads==0,"missing app id");
+       Check(!WindowsReader.Consume(sink,"青禾","WeChat","bad",x=>{throw new InvalidOperationException();},()=>true,body)
+          && reads==0,"unresolved app id");
+       Check(!WindowsReader.Consume(sink,"青禾","微信","fixture.verified",trusted,()=>false,body)&&reads==0,"stale before read");
+       Check(!WindowsReader.Consume(sink,"青禾","微信","fixture.verified",trusted,()=>true,()=>OtherParty())
+          && reads==0 && sink.Fresh.Count==0,"verified, other conversation");
+       Check(WindowsReader.Consume(sink,"青禾","微信","fixture.verified",trusted,()=>true,body)
+           && reads==1 && sink.FoundWeChat && sink.Fresh.Single()=="周末见","verified notification");
+       Check(!WechatIdentity.IsVerified("") && !WechatIdentity.IsVerified(@"..\fake.exe"),"illegal identity");
+    }
+    static void Retry(string root,string scenario){
+       string folder=Path.Combine(root,"run-"+Guid.NewGuid().ToString("N"));
+       string grants=Path.Combine(folder,"local-plugins"),keys=Path.Combine(folder,"plugin-notices");
+       Directory.CreateDirectory(grants);Directory.CreateDirectory(keys);
+       string record=HostPrefs.Record(folder),key=Path.Combine(keys,Island.Id+".json");
+       string config=Path.Combine(folder,"fixture.bin"),prefs=Path.Combine(folder,"settings.txt");
+       string token=Guid.NewGuid().ToString("N");
+       var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+       int port=((IPEndPoint)listener.LocalEndpoint).Port;
+       Action<string> set=addr=>File.WriteAllText(key,Codec.Pack(new{version=1,source=Island.Id,host=addr,port=port,token=token}));
+       Action<bool> global=preview=>File.WriteAllText(prefs,"notifications=1\nnotification_preview="+(preview?"1":"0")+"\n");
+       Action<bool,bool> grant=(allow,enable)=>File.WriteAllText(record,Codec.Pack(new{
+          package=new{manifest=new{id=Island.Id}},enabled=enable,
+          source_grant=allow?(object)new{LoopbackActions=new{url="http://127.0.0.1:"+PanelServer.Port+"/pianai/status",
+              sources=new[]{new{key="control",path="/pianai/action"}},bearer=false}}:null}));
+       global(true);grant(true,true);set("192.0.2.1");
+       int connections=0;
+       var host=new Island(folder,c=>{
+          if(Interlocked.Increment(ref connections)==4 && scenario=="at-write")grant(false,true);
+          return true;
        });
-       try{Check(h.Push(new Batch{Count=1,Brief="小秘密"},true,false,"receipt"),"retry busy");Check(fake.Wait(3500),"transport");}
-       finally{socket.Stop();File.Delete(path);}
+       Check(host.Call("status")==null && host.Call("notify")==null,"credential and guarded method");
+       set("127.0.0.1");
+       using(var svc=new Service(folder,config,host)){
+          var settings=new Preferences{Active=true,Contact="青禾",Preview=scenario!="local-off",UseToast=false};
+          Check(svc.Apply(settings) && HostPrefs.Status(folder)=="ready","paired");
+          int notices=0,status=0;string firstId=null;bool leak=false,changedId=false;
+          int done=0;
+          var server=Task.Run(()=>{
+             while(Volatile.Read(ref done)==0){
+                if(!listener.Pending()){Thread.Sleep(2);continue;}
+                using(var socket=listener.AcceptTcpClient())using(var io=socket.GetStream()){
+                   socket.ReceiveTimeout=1600;
+                   Json req;
+                   try{req=Codec.Parse(Wire.Line(io,4096));}catch(IOException){continue;}
+                   if(req.Str("token")!=token || req.Str("source")!=Island.Id)throw new Exception("transport shape");
+                   if(req.Str("method")=="status"){
+                      status++;
+                      Wire.Send(io,Codec.Pack(new{ok=true,preview=!(scenario=="live-off" && status>=2)})+"\n");continue;
+                   }
+                   if(req.Str("method")!="notify" || status==0)throw new Exception("status first");
+                   notices++;
+                   bool privateMode=scenario=="local-off" || (notices==2 && (scenario=="global-off"||scenario=="live-off"));
+                   if(privateMode){
+                      if(req.ContainsKey("markdown")||Codec.Pack(req).Contains("小秘密"))leak=true;
+                   }else if(req.Str("markdown")!="小秘密")throw new Exception("missing expected preview");
+                   if(notices==1){
+                      firstId=req.Str("id");
+                      switch(scenario){
+                         case "pause":svc.SetActive(false);break;
+                         case "lock":svc.LockScreen(true);break;
+                         case "unlock":svc.LockScreen(true);svc.LockScreen(false);break;
+                         case "resume":svc.SetActive(false);svc.SetActive(true);break;
+                         case "contact":settings.Contact="另一位";svc.Apply(settings);break;
+                         case "remove":File.Delete(key);break;
+                         case "revoke":grant(false,true);break;
+                         case "disable":grant(true,false);break;
+                         case "global-off":global(false);break;
+                         case "muted":File.WriteAllText(prefs,"notifications=0\n");break;
+                         case "local-change":settings.Preview=false;svc.Apply(settings);break;
+                         case "rotate":token=Guid.NewGuid().ToString("N");set("127.0.0.1");File.SetLastWriteTimeUtc(key,DateTime.UtcNow.AddSeconds(1));break;
+                      }
+                      Wire.Send(io,"{\"ok\":false,\"error\":\"busy\"}\n");
+                   }else{
+                      if(req.Str("id")!=firstId||firstId=="")changedId=true;
+                      Wire.Send(io,"{\"ok\":true}\n");
+                   }
+                }
+             }
+          });
+          try{
+             bool sent=svc.CheckBatch(new Batch{Count=1,Brief="小秘密"});
+             bool retry=new[]{"normal","local-off","live-off","global-off"}.Contains(scenario);
+             Check(sent==retry && notices==(retry?2:1),scenario+" send count");
+             Check(!leak && !changedId && (!retry||status==2),scenario+" privacy and fresh status");
+             if(scenario=="revoke" || scenario=="disable" || scenario=="remove" || scenario=="lock"){
+                bool opened=false;svc.ShowSettings=()=>opened=true;
+                using(var panel=new PanelServer(svc.CheckPanel,c=>true)){
+                   Check(panel.Start(0),"control fixture");
+                   int p=panel.ListeningPort;
+                   foreach(var cmd in new[]{"setup","test","pause","resume"})
+                      Check(Send(p,Cmd("POST","action",p,"",Codec.Pack(new{command=cmd}))).Contains("403"),"revoked POST "+cmd);
+                }
+                Check(!opened && notices==1 && svc.GetSettings().Active,"no side effect");
+             }
+             if(scenario=="normal"){
+                bool opened=false;svc.ShowSettings=()=>opened=true;
+                Check(svc.CheckPanel("setup")!=null && opened,"authorized action");
+                DateTime stamp=File.GetLastWriteTimeUtc(record);
+                File.WriteAllText(record,File.ReadAllText(record).Replace("/pianai/action","/pianai/denied"));
+                File.SetLastWriteTimeUtc(record,stamp);
+                Check(HostPrefs.Status(folder)=="grant" && svc.CheckPanel("pause")==null && svc.GetSettings().Active,"wrong action path, same mtime");
+             }
+          }finally{
+             Interlocked.Exchange(ref done,1);
+             try{Check(server.Wait(3500),"server stopped");}finally{
+                listener.Stop();
+                foreach(var file in new[]{key,record,prefs,config})if(File.Exists(file))File.Delete(file);
+                Directory.Delete(keys);Directory.Delete(grants);Directory.Delete(folder);
+             }
+          }
+       }
+    }
+    static void MockHost(string root){
+       Sources();
+       foreach(var test in new[]{"normal","pause","lock","unlock","resume","contact","revoke","remove","disable","muted",
+          "local-off","local-change","live-off","global-off","rotate","at-write"})Retry(root,test);
     }
     static void Main(string[] args){
        try{

@@ -64,25 +64,29 @@ namespace PianAi {
     internal bool Alerts=true,FullScreen=true,Preview,AvoidBrowser;
     bool browser,avoid=true;
     internal string Plugin="install";
-    static long stamp;
-    static string lastPath="",lastState="";
+    internal static string Record(string dir){return Path.Combine(dir,"local-plugins","local-"+Island.Id+".json");}
+    static Json Child(Json obj,string name){
+       object x;return obj!=null && obj.TryGetValue(name,out x)?x as Json:null;
+    }
     internal static string Status(string dir) {
-       string p=Path.Combine(dir,"local-plugins","local-"+Island.Id+".json");
-       lock(typeof(HostPrefs))try{
+       // Resolve the complete grant for every sensitive operation. A time stamp
+       // can invalidate a batch early, but cannot grant access by itself.
+       try{
+          string p=Record(dir);
           if(!File.Exists(p))return "install";
-          long ts=File.GetLastWriteTimeUtc(p).Ticks;
-          if(ts==stamp && lastPath==p)return lastState;
           var reader=new System.Web.Script.Serialization.JavaScriptSerializer{MaxJsonLength=2500000,RecursionLimit=30};
-          var j=reader.Deserialize<Json>(Codec.Read(p,2300000));object pack,grant;
-          string code;
-          if(!j.TryGetValue("package",out pack)||pack==null)code="install";
-          else if(!j.Flag("enabled") || j.Flag("status_page_disabled") || j.Flag("market_revoked"))code="enable";
-          else if(!j.TryGetValue("source_grant",out grant)||grant==null || !(grant is Json) || !((Json)grant).ContainsKey("LoopbackActions"))code="grant";
-          else {
-             var action=((Json)grant)["LoopbackActions"] as Json;
-             code=(action.Str("url")=="http://127.0.0.1:39782/pianai/status" && !action.Flag("bearer"))?"ready":"grant";
-          }
-          stamp=ts;lastPath=p;lastState=code;return code;
+          var j=reader.Deserialize<Json>(Codec.Read(p,2300000));
+          if(Child(Child(j,"package"),"manifest").Str("id")!=Island.Id)return "install";
+          if(!j.Flag("enabled") || j.Flag("status_page_disabled") || j.Flag("market_revoked"))return "enable";
+          var action=Child(Child(j,"source_grant"),"LoopbackActions");
+          object raw,bearer;
+          if(action.Str("url")!="http://127.0.0.1:"+PanelServer.Port+"/pianai/status"
+              || !action.TryGetValue("bearer",out bearer) || !(bearer is bool) || (bool)bearer
+              || !action.TryGetValue("sources",out raw))return "grant";
+          var sources=raw as System.Collections.IList;
+          if(sources==null || sources.Count!=1)return "grant";
+          var target=sources[0] as Json;
+          return target.Str("key")=="control" && target.Str("path")=="/pianai/action"?"ready":"grant";
        }catch{return "enable";}
     }
     internal static HostPrefs Read(string dir) {
@@ -96,7 +100,7 @@ namespace PianAi {
             if(t=="avoid_browsers=0")p.avoid=false;
             if(t=="notification_preview=1")p.Preview=true;
           }
-       }catch{}
+       }catch{p.Alerts=false;p.Preview=false;}
        p.AvoidBrowser=p.browser&&p.avoid;
        return p;
     }
@@ -110,12 +114,32 @@ namespace PianAi {
        path=Path.Combine(dir,"plugin-notices",Id+".json");verify=validation;
     }
     internal bool HasCredential{get{return File.Exists(path);}}
-    internal Json Call(string method,Json fields=null){
+    static string Revision(string file){
+       var info=new FileInfo(file);
+       if(!info.Exists || info.Length<1)return "";
+       return info.CreationTimeUtc.Ticks+"-"+info.LastWriteTimeUtc.Ticks+"-"+info.Length;
+    }
+    internal string Generation(string directory){
        try{
-         if(!HasCredential)return null;
-         var link=Codec.Parse(Codec.Read(path,16384));
+          string grant=Revision(HostPrefs.Record(directory)),auth=Revision(path);
+          return grant.Length==0||auth.Length==0?"":grant+"/"+auth;
+       }catch{return "";}
+    }
+    Json Credential(){
+       try{
+         var k=Codec.Parse(Codec.Read(path,16384));
+         int port=k.Int("port");string token=k.Str("token");
+         if(k.Int("version")!=1||k.Str("host")!="127.0.0.1"||k.Str("source")!=Id||port<1||port>65535||token.Length<12||token.Length>1024)return null;
+         return k;
+       }catch{return null;}
+    }
+    internal bool CredentialValid {get{return Credential()!=null;}}
+    internal Json Call(string method,Json fields=null,object sendGate=null,Func<Json> atWrite=null){
+       try{
+         if(method=="notify" && (sendGate==null||atWrite==null))return null;
+         var link=Credential();
+         if(link==null)return null;
          int port=link.Int("port");string token=link.Str("token");
-         if(link.Int("version")!=1||link.Str("host")!="127.0.0.1"||link.Str("source")!=Id||port<1||port>65535||token.Length<12||token.Length>1024)return null;
          var frame=fields==null?new Json():new Json(fields);
          frame["version"]=1;frame["source"]=Id;frame["token"]=token;frame["method"]=method;
          using(var client=new TcpClient(AddressFamily.InterNetwork)){
@@ -124,7 +148,16 @@ namespace PianAi {
            using(var wait=attempt.AsyncWaitHandle){if(!wait.WaitOne(450))return null;client.EndConnect(attempt);}
            if(!verify(client))return null;
            using(var stream=client.GetStream()){
-              Wire.Send(stream,Codec.Pack(frame)+"\n");
+              if(atWrite!=null){
+                 // No waiting for a reply or a retry delay while holding the gate.
+                 lock(sendGate){
+                   var current=Credential();
+                   if(current.Int("port")!=port||current.Str("token")!=token)return null;
+                   var extra=atWrite();if(extra==null)return null;
+                   foreach(var pair in extra)frame[pair.Key]=pair.Value;
+                   Wire.Send(stream,Codec.Pack(frame)+"\n");
+                 }
+              }else Wire.Send(stream,Codec.Pack(frame)+"\n");
               return Codec.Parse(Wire.Line(stream,128*1024));
            }
          }
@@ -155,24 +188,29 @@ namespace PianAi {
        if(!demo && !String.IsNullOrEmpty(session)){result["session"]=session;result["action_label"]="打开微信";}
        return result;
     }
-    internal bool Push(Batch batch,bool show,bool demo,string session){
-       var state=Call("status");
-       if(!state.Flag("ok"))return false;
-       bool preview=show && state.Flag("preview");
+    internal bool Push(Batch batch,bool demo,string session,object gate,Func<bool?> authorize){
        for(int i=0;i<3;i++){
-         var r=Call("notify",Payload(batch,preview,demo,session));
-         if(r.Flag("ok"))return true;
-         if(r.Str("error")!="busy")break;
-         Thread.Sleep(200*(i+1));
+          if(!authorize().HasValue)return false;
+          // A busy reply never authorizes a retry. Refresh the host's live
+          // privacy switch, then build this attempt's payload at the socket.
+          var state=Call("status");
+          if(!state.Flag("ok"))return false;
+          var r=Call("notify",null,gate,delegate{
+             bool? show=authorize();
+             return show.HasValue?Payload(batch,show.Value && state.Flag("preview"),demo,session):null;
+          });
+          if(r.Flag("ok"))return true;
+          if(r.Str("error")!="busy" || i==2)return false;
+          Thread.Sleep(200*(i+1));
        }
        return false;
     }
-    internal void Click(string session,IntPtr hwnd){
+    internal void Click(string session,IntPtr hwnd,Func<bool> valid){
        var r=Call("poll_open");object value;
        if(!r.Flag("ok")||!r.TryGetValue("open",out value))return;
        Json open=value as Json;string id=open.Str("request_id");
        if(id.Length==0||id.Length>128)return;
-       bool ok=session!=""&&open.Str("session")==session&&WechatReader.Open(hwnd);
+       bool ok=session!=""&&open.Str("session")==session&&valid()&&WechatReader.Open(hwnd);
        Call("ack_open",new Json{{"request_id",id},{"opened",ok}});
     }
  }
@@ -219,7 +257,8 @@ namespace PianAi {
                    while(off<size){int n=s.Read(raw,off,size-off);if(n<=0)throw new EndOfStreamException();off+=n;}
                    Json args=Codec.Parse(Encoding.UTF8.GetString(raw));string cmd=args.Str("command");
                    if(args.Count!=1 || (cmd!="test"&&cmd!="setup"&&cmd!="resume"&&cmd!="pause")){Respond(s,400,null);continue;}
-                   Respond(s,200,reply(cmd));
+                   var response=reply(cmd);
+                   Respond(s,response==null?403:200,response);
                 }
              }
           }catch(ObjectDisposedException){if(listener==null)break;}catch(Exception){if(listener==tcp)Thread.Sleep(60);}

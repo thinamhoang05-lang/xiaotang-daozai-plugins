@@ -13,7 +13,7 @@ if(!(Test-Path -LiteralPath 'tmp\AccessApi.dll')){
    & .\tmp\apis.exe tmp\AccessApi.dll
    if ($LASTEXITCODE) { throw "interop import error" }
 }
-$refs = @("/link:tmp\AccessApi.dll","/r:$md\Windows.Foundation.winmd","/r:$md\Windows.UI.winmd","/r:$md\Windows.ApplicationModel.winmd","/r:$md\Windows.Data.winmd","/r:$md\Windows.Storage.winmd","/r:$md\Windows.System.winmd","/r:$fx\System.Runtime.dll","/r:$fx\System.Runtime.InteropServices.WindowsRuntime.dll","/r:$fx\System.Runtime.WindowsRuntime.dll","/r:$fx\System.Threading.Tasks.dll","/r:$fx\System.Collections.dll","/r:$fx\System.ObjectModel.dll","/r:System.Web.Extensions.dll","/r:System.Security.dll","/r:System.Drawing.dll","/r:System.Windows.Forms.dll","/r:$fx\WPF\WindowsBase.dll","/r:$fx\WPF\PresentationFramework.dll","/r:$fx\WPF\PresentationCore.dll","/r:System.Xaml.dll")
+$refs = @("/r:Microsoft.CSharp.dll","/link:tmp\AccessApi.dll","/r:$md\Windows.Foundation.winmd","/r:$md\Windows.UI.winmd","/r:$md\Windows.ApplicationModel.winmd","/r:$md\Windows.Data.winmd","/r:$md\Windows.Storage.winmd","/r:$md\Windows.System.winmd","/r:$fx\System.Runtime.dll","/r:$fx\System.Runtime.InteropServices.WindowsRuntime.dll","/r:$fx\System.Runtime.WindowsRuntime.dll","/r:$fx\System.Threading.Tasks.dll","/r:$fx\System.Collections.dll","/r:$fx\System.ObjectModel.dll","/r:System.Web.Extensions.dll","/r:System.Security.dll","/r:System.Drawing.dll","/r:System.Windows.Forms.dll","/r:$fx\WPF\WindowsBase.dll","/r:$fx\WPF\PresentationFramework.dll","/r:$fx\WPF\PresentationCore.dll","/r:System.Xaml.dll")
 $libs = Get-ChildItem -LiteralPath ".\work\bridge" -Filter "*.cs" | Where-Object {$_.Name -notin @('InteropBuilder.cs','UI.cs')} | ForEach-Object {$_.FullName}
 if ($Mode -eq 'library'){
    & $csc @flags @refs /target:library /out:tmp\PianAi.Core.dll @libs
@@ -21,7 +21,7 @@ if ($Mode -eq 'library'){
 }
 
 if ($Mode -eq "test"){
-    & $csc @flags @refs /out:tmp\checks.exe @libs work\tests\EngineTests.cs
+    & $csc @flags @refs /define:CHECKS /out:tmp\checks.exe @libs work\tests\EngineTests.cs
     if ($LASTEXITCODE) {throw 'Test compile failed'}
     & .\tmp\checks.exe tmp\fixtures
     exit $LASTEXITCODE
