@@ -53,6 +53,8 @@ namespace PianAi {
        int d=filter.Delta(state.Row);
        Console.WriteLine("{0}: {1}, delta {2}, background {3}, direct {4}, unlinked tray {5}",label,state.Phase,d,state.Hidden,state.Linked,state.TrayWindow!=IntPtr.Zero);
        if(state.Phase!=phase || d!=expected || state.Linked!=linked)throw new Exception(label+" incorrect");
+       if(state.Phase=="ready" && state.InTray==w.IsVisible)throw new Exception(label+" hidden vs minimized");
+       if(state.InTray && !state.Hidden)throw new Exception("tray state cannot represent a visible window");
     }
     [STAThread]static void Main(){
        app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
@@ -77,6 +79,10 @@ namespace PianAi {
             AutomationProperties.SetAutomationId(list,"tray_stack");
             AutomationProperties.SetName(cell,"小满\n[7条] 隐藏后的变化\n16:05");
             await Read("hidden no list wrapper",1,"ready");
+            w.Show();w.WindowState=WindowState.Normal;
+            var elsewhere=await Task.Run(()=>bridge.Scan("别的名字",new[]{hwnd},true));
+            if(elsewhere.EmptyWindow!=IntPtr.Zero || elsewhere.TrayWindow!=IntPtr.Zero)throw new Exception("populated tab is not empty");
+            w.Hide();
             AutomationProperties.SetAutomationId(container,"session_list");
             AutomationProperties.SetName(cell,"小满\nreply\n16:06");
             await Read("no unread",0,"ready");
@@ -91,7 +97,15 @@ namespace PianAi {
             await Task.Delay(150);
             var between=await Task.Run(()=>bridge.Scan("小满",new IntPtr[]{hwnd},true));
             if(between.Row!=null || between.Anchored || between.Linked)throw new Exception("premature read while hiding");
-            Console.WriteLine("transitional loss has no reading");
+            if(between.EmptyWindow!=hwnd || between.TrayWindow!=IntPtr.Zero)throw new Exception("empty visible main has no recovery");
+            var emptyDuplicate=await Task.Run(()=>bridge.Scan("小满",new[]{hwnd,hwnd},true));
+            if(emptyDuplicate.EmptyWindow!=IntPtr.Zero)throw new Exception("ambiguous empty window");
+            w.CollapseTree(false);
+            await Read("relink after empty window",0,"ready");
+            w.CollapseTree(true);
+            var transition=await Task.Run(()=>bridge.Scan("小满",new[]{hwnd},true));
+            if(transition.Linked || transition.Row!=null)throw new Exception("transition cannot read");
+            Console.WriteLine("visible empty main offers recovery only for a unique window");
             w.Hide();
             AutomationProperties.SetName(cell,"小满\n[2条]\nfirst in tray\n16:07");
             await Read("tray with no tree",2,"ready",true);

@@ -25,7 +25,7 @@ namespace PianAi {
  }
  internal sealed class Preferences {
     internal string Contact="";
-    internal bool Active,Preview,UseToast=true;
+    internal bool Active,Preview,UseToast=true,Quick=true;
     internal Preferences Copy(){return (Preferences)MemberwiseClone();}
     internal static Preferences Load(string path){
        if(!File.Exists(path))return new Preferences();
@@ -35,12 +35,12 @@ namespace PianAi {
           Json j=Codec.Parse(Encoding.UTF8.GetString(plain));
           string who=j.Str("contact");
           if(!MatchRules.Valid(who))throw new InvalidDataException();
-          return new Preferences{Contact=who,Active=j.Flag("active"),Preview=j.Flag("preview"),UseToast=j.Flag("toast")};
+          return new Preferences{Contact=who,Active=j.Flag("active"),Preview=j.Flag("preview"),UseToast=j.Flag("toast"),Quick=j.Flag("quick")};
        }finally{Array.Clear(plain,0,plain.Length);}
     }
     internal void Save(string path){
        if(!MatchRules.Valid(Contact))throw new ArgumentException("contact");
-       byte[] plain=Encoding.UTF8.GetBytes(Codec.Pack(new{contact=Contact,active=Active,preview=Preview,toast=UseToast}));
+       byte[] plain=Encoding.UTF8.GetBytes(Codec.Pack(new{contact=Contact,active=Active,preview=Preview,toast=UseToast,quick=Quick}));
        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
        try {
           byte[] bytes=ProtectedData.Protect(plain,null,DataProtectionScope.CurrentUser);
@@ -82,10 +82,13 @@ namespace PianAi {
        if(info.LengthInTextElements>90)s=info.SubstringByTextElements(0,89)+"…";
        return s;
     }
-    internal static string PlainBody(string b){
-       // Daozai accepts markdown. Keep chat text inert, never turn it into a link or heading.
-       return b.Replace("[","［").Replace("]","］").Replace("<","＜").Replace(">","＞")
-        .Replace("*","＊").Replace("#","＃").Replace("://","：//").Replace(((char)96).ToString(),"｀");
+    internal static string DisplayText(string brief){
+       if(String.IsNullOrWhiteSpace(brief))return "";
+       string clean=Summarize(brief);
+       if(clean=="收到一条含敏感信息的消息")return "含敏感信息的消息";
+       if(clean=="收到一条新消息")return "新消息";
+       // Keep literals, never allow the canvas binding syntax to expand input.
+       return clean.Replace("{","｛").Replace("}","｝");
     }
     internal static int Badge(string line){
        var m=badge.Match((line??"").Trim());int k;return m.Success && int.TryParse(m.Groups["n"].Value,out k)?k:0;
@@ -168,13 +171,12 @@ namespace PianAi {
     internal int Count;
     internal string Brief="";
     internal long Opened,Due;
-    internal string Id=Guid.NewGuid().ToString("N");
  }
  internal sealed class Batcher {
     private sealed class Seen {internal string Text,Channel;internal long Until;internal int Count;}
     readonly List<Seen> marks=new List<Seen>();
     Batch pending;
-    long lastSent=-10000;
+    internal void CancelPending(){pending=null;}
     internal long Due {get{return pending==null?long.MaxValue:pending.Due;}}
     internal void Add(string from,string brief,int n,long now){
        if(n<=0 || String.IsNullOrWhiteSpace(brief))return;
@@ -190,20 +192,43 @@ namespace PianAi {
        if(pending==null)pending=new Batch{Opened=now};
        pending.Count=Math.Min(999,pending.Count+n);
        pending.Brief=brief;
-       // Flush an idle stream on the very same turn. Coalesce only the tail
-       // of a burst, with a bounded delay and space between provider notices.
-       // Reaching the same turn through both the list and a toast is still one notice.
-       if(pending.Opened-lastSent>=800)pending.Due=pending.Opened;
-       else pending.Due=Math.Min(pending.Opened+540,Math.Max(lastSent+390,now+125));
+       // Only one display slot exists. The most recent reading supersedes
+       // an earlier one immediately, including messages in the same burst.
+       pending.Due=now;
     }
     internal Batch Pop(long now){
        marks.RemoveAll(x=>x.Until<now || x.Count<=0);
        if(pending==null || now<pending.Due)return null;
        var b=pending;pending=null;
        if(now-b.Due>5000)return null;
-       lastSent=now;
        return b;
     }
-    internal void Reset(){pending=null;lastSent=-10000;marks.Clear();}
+    internal void Reset(){pending=null;marks.Clear();}
+ }
+
+ // No storage, history or timer for an actual incoming message. Called only
+ // while holding Service.gate. Test text expires and cannot cover a real line.
+ internal sealed class MessageLine {
+    internal string Serial {get;private set;}
+    internal string Revision {get;private set;}
+    internal string Text {get;private set;}
+    internal long Opened {get;private set;}
+    internal bool Demo {get;private set;}
+    internal bool Visible {get{return !String.IsNullOrEmpty(Serial);}}
+    internal bool Replace(string brief,bool preview,string revision,long now,bool demo){
+       if(demo && Visible && !Demo)return false;
+       var safe=MatchRules.DisplayText(brief);
+       if(safe.Length==0 || String.IsNullOrEmpty(revision))return false;
+       Demo=demo;Serial=Guid.NewGuid().ToString("N");Revision=revision;Opened=now;
+       Text=preview?safe:"";return true;
+    }
+    internal void ForgetText(){Text="";}
+    internal void Clear(){Serial=Revision=Text="";Demo=false;Opened=0;}
+    internal void Tick(long now){if(Demo && now-Opened>=13000)Clear();}
+    internal void Read(bool keep){if(!Demo&&!keep)Clear();}
+    internal bool Dismiss(string serial){
+       if(!Visible || Serial!=serial)return false;
+       Clear();return true;
+    }
  }
 }

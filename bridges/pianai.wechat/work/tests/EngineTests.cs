@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Json=System.Collections.Generic.Dictionary<string,object>;
 namespace PianAi {
  internal class CheckAll {
+    static string entry;
     static int tested;
     static void Check(bool ok,string label){
        if(!ok)throw new Exception("FAIL: "+label);
@@ -19,6 +20,13 @@ namespace PianAi {
        yield return "另一个联系人";throw new Exception("unrelated body read");
     }
     static void Rules(){
+       Check(WechatReader.RenderOnly(50033,false,true,"FixtureRender",true,true),"single bare native renderer");
+       Check(!WechatReader.RenderOnly(50000,false,true,"FixtureRender",true,true),"normal button");
+       Check(!WechatReader.RenderOnly(50033,false,true,"QWidget",true,true),"normal pane");
+       Check(!WechatReader.RenderOnly(50033,true,true,"FixtureRender",true,true),"named surface");
+       Check(!WechatReader.RenderOnly(50033,false,false,"FixtureRender",true,true),"populated tab");
+       Check(!WechatReader.RenderOnly(50033,false,true,"FixtureRender",false,true),"another window");
+       Check(!WechatReader.RenderOnly(50033,false,true,"FixtureRender",true,false),"small child");
        Check(!MatchRules.Valid("  ")&&!MatchRules.Valid("小\n林")&&!MatchRules.Valid("\u202E例"),"invalid name");
        Check(MatchRules.Valid("青禾 💫"),"realistic name");
        Check(Sample("已置顶\n青禾\n[1条]\n在吗\n20:31").Count==1,"single");
@@ -48,7 +56,11 @@ namespace PianAi {
        Check(!MatchRules.Toast("青禾","微信",new[]{"青禾♥","test"},out t),"substring");
        Check(!MatchRules.Summarize("您的验证码为 123456").Contains("123456"),"sensitive");
        Check(!MatchRules.Summarize("11112222").Contains("11112222"),"numeric");
-       Check(MatchRules.PlainBody("[地址](https://invalid)").IndexOf("://",StringComparison.Ordinal)<0,"markdown inert");
+       Check(MatchRules.DisplayText("[图片]")=="[图片]","image label");
+       Check(MatchRules.DisplayText("{amount}")=="｛amount｝","inert canvas");
+       Check(!MatchRules.DisplayText("收到验证码 987654").Contains("987654"),"codes");
+       Check(MatchRules.DisplayText("[草稿] 给家里").Length==0,"no draft preview");
+       Check(MatchRules.DisplayText("第一行\r\n第二行")=="第一行 第二行","single line");
        var f=new ChangeFilter();
        Check(f.Delta(Sample("青禾\n[3条]\n旧内容"))==0,"no backlog");
        Check(f.Delta(Sample("青禾\n[3条]\n旧内容"))==0,"same");
@@ -70,7 +82,7 @@ namespace PianAi {
        Check(queue.Pop(300)==null,"late secondary source suppressed");
        queue.Add("list","又一条",1,310);
        queue.Add("list","下一条",1,345);
-       Check(queue.Pop(370)==null && queue.Pop(480).Count==2,"tail coalesces without delaying first");
+       Check(queue.Pop(370).Count==2 && queue.Pop(480)==null,"tail coalesces without delaying first");
        queue.Reset();queue.Add("toast","先到",1,510);queue.Add("list","先到",1,510);
        Check(queue.Pop(510).Count==1,"same turn counted once");queue.Reset();
        queue.Add("list","晚安",1,1000);queue.Add("list","晚安",1,1100);queue.Add("list","明天见",1,1300);
@@ -90,12 +102,24 @@ namespace PianAi {
        var projected=Codec.Parse(Codec.Pack(first.ForPanel(true)));
        Check(projected.Count==11 && projected.Str("phase")=="ready","diagnostics stay in local settings");
        Check(!projected.ContainsKey("linked") && !projected.ContainsKey("acknowledgedMs"),"no timing in plugin source");
-       Check(Encoding.UTF8.GetByteCount(Island.Short(new string('花',150)))<=120,"title bound");
-       Check(Encoding.UTF8.GetByteCount(Island.Short(String.Concat(Enumerable.Repeat("🌷",125))))<=120,"emoji");
-       var b=new Batch{Brief="小秘密",Count=1};var msg=Island.Payload(b,false,false,"open");
-       Check(!Codec.Pack(msg).Contains("小秘密") && !msg.ContainsKey("markdown"),"private");
-       Check(Island.Payload(b,true,false,"open").Str("markdown")=="小秘密","preview");
-       Check(!Island.Payload(b,true,true,null).ContainsKey("session"),"fake not clickable");
+       var slot=new MessageLine();
+       Check(!slot.Visible&&!slot.Dismiss(""),"slot empty");
+       Check(slot.Replace("晚安",true,"r1",0,false) && slot.Text=="晚安","message");
+       var original=slot.Serial;
+       slot.Tick(99999999);Check(slot.Visible && slot.Text=="晚安","unread no auto expiry");
+       Check(!slot.Replace("测试",true,"r1",200,true),"no demo over message");
+       Check(slot.Replace("再见",true,"r1",10,false) && slot.Text=="再见","only latest");
+       Check(!slot.Dismiss(original) && slot.Visible,"delayed click does not clear a newer line");
+       slot.Read(true);Check(slot.Visible,"keep until replacement");
+       slot.Read(false);Check(!slot.Visible && slot.Text=="","read clears text");
+       Check(slot.Replace("测试",true,"r1",100,true),"demo");
+       slot.Read(false);slot.Tick(13099);Check(slot.Visible,"test holds");
+       slot.Tick(13100);Check(!slot.Visible,"demo cleanup");
+       Check(!slot.Replace(" ",true,"r1",0,false) && !slot.Replace("[草稿] 文字",true,"r1",0,false),"reject blank or drafts");
+       Check(slot.Replace("秘密",false,"r1",100,false) && slot.Visible && slot.Text=="","no text while disabled");
+       Check(slot.Dismiss(slot.Serial) && !slot.Visible,"manual dismiss");
+       queue.Reset();queue.Add("list","不要重放",1,40);queue.CancelPending();queue.Add("toast","不要重放",1,60);
+       Check(queue.Pop(70)==null,"no delayed duplicate after read");
        Check(!Codec.Pack(new State{Bound=true,Host=true,Active=true}.ForPanel(true)).Contains("contact"),"public projection");
     }
     static string Cmd(string method,string name,int port,string extra,string content){
@@ -116,6 +140,11 @@ namespace PianAi {
           Check(Send(p,Cmd("GET","status",p,"","")).Contains("200")&&last=="status","read");
           Check(Send(p,Cmd("POST","action",p,"","{\"command\":\"test\"}")).Contains("200")&&last=="test","test");
           Check(Send(p,Cmd("POST","action",p,"","{\"command\":\"unknown\"}")).Contains("400")&&last=="test","allowlist");
+          foreach(string invalid in new[]{"", "f", new string('Z',32),new string('a',31)+"\n",new string('a',33)})
+            Check(Send(p,Cmd("POST","action",p,"",Codec.Pack(new{command="dismiss",serial=invalid}))).Contains("400"),"invalid dismissal");
+          string serial=Guid.NewGuid().ToString("N");
+          Check(Send(p,Cmd("POST","action",p,"",Codec.Pack(new{command="dismiss",serial=serial}))).Contains("200") && last=="dismiss:"+serial,"exact dismissal");
+          Check(Send(p,Cmd("POST","action",p,"",Codec.Pack(new{command="test",serial=serial}))).Contains("400"),"extra control parameters");
           Check(Send(p,Cmd("GET","status",p,"Origin: https://invalid.test\r\n","")).Contains("403"),"browser");
           Check(Send(p,Cmd("GET","status",p+1,"","")).Contains("403"),"strict host");
        }
@@ -142,7 +171,7 @@ namespace PianAi {
            && reads==1 && sink.FoundWeChat && sink.Fresh.Single()=="周末见","verified notification");
        Check(!WechatIdentity.IsVerified("") && !WechatIdentity.IsVerified(@"..\fake.exe"),"illegal identity");
     }
-    static void Retry(string root,string scenario){
+    static void DisplayCase(string root,string scenario){
        string folder=Path.Combine(root,"run-"+Guid.NewGuid().ToString("N"));
        string grants=Path.Combine(folder,"local-plugins"),keys=Path.Combine(folder,"plugin-notices");
        Directory.CreateDirectory(grants);Directory.CreateDirectory(keys);
@@ -153,23 +182,25 @@ namespace PianAi {
        int port=((IPEndPoint)listener.LocalEndpoint).Port;
        Action<string> set=addr=>File.WriteAllText(key,Codec.Pack(new{version=1,source=Island.Id,host=addr,port=port,token=token}));
        Action<bool> global=preview=>File.WriteAllText(prefs,"notifications=1\nnotification_preview="+(preview?"1":"0")+"\n");
+       string code=File.ReadAllText(entry);
+       string pins=Path.Combine(grants,"island-pinned.json"),other=Path.Combine(grants,"local-other.json");
+       File.WriteAllText(pins,Codec.Pack(new[]{Island.Id}));
        Action<bool,bool> grant=(allow,enable)=>File.WriteAllText(record,Codec.Pack(new{
-          package=new{manifest=new{id=Island.Id}},enabled=enable,
+          package=new{manifest=new{id=Island.Id,version="1.1.0"},source=code},enabled=enable,values=new{compact="new"},
           source_grant=allow?(object)new{LoopbackActions=new{url="http://127.0.0.1:"+PanelServer.Port+"/pianai/status",
-              sources=new[]{new{key="control",path="/pianai/action"}},bearer=false}}:null}));
+              sources=new[]{new{key="control",path="/pianai/action"}},bearer=false}}:null})); 
        global(true);grant(true,true);set("192.0.2.1");
        int connections=0;
        var host=new Island(folder,c=>{
-          if(Interlocked.Increment(ref connections)==4 && scenario=="at-write")grant(false,true);
-          return true;
+          if(Interlocked.Increment(ref connections)==2 && scenario=="at-write")grant(false,true);
+          return scenario!="bad-peer";
        });
-       Check(host.Call("status")==null && host.Call("notify")==null,"credential and guarded method");
+       Check(host.Status()==null,"refuse non-loopback");
        set("127.0.0.1");
        using(var svc=new Service(folder,config,host)){
           var settings=new Preferences{Active=true,Contact="青禾",Preview=scenario!="local-off",UseToast=false};
           Check(svc.Apply(settings) && HostPrefs.Status(folder)=="ready","paired");
-          int notices=0,status=0;string firstId=null;bool leak=false,changedId=false;
-          int done=0;
+          int status=0,done=0;
           var server=Task.Run(()=>{
              while(Volatile.Read(ref done)==0){
                 if(!listener.Pending()){Thread.Sleep(2);continue;}
@@ -177,46 +208,65 @@ namespace PianAi {
                    socket.ReceiveTimeout=1600;
                    Json req;
                    try{req=Codec.Parse(Wire.Line(io,4096));}catch(IOException){continue;}
-                   if(req.Str("token")!=token || req.Str("source")!=Island.Id)throw new Exception("transport shape");
-                   if(req.Str("method")=="status"){
-                      status++;
-                      Wire.Send(io,Codec.Pack(new{ok=true,preview=!(scenario=="live-off" && status>=2)})+"\n");continue;
-                   }
-                   if(req.Str("method")!="notify" || status==0)throw new Exception("status first");
-                   notices++;
-                   bool privateMode=scenario=="local-off" || (notices==2 && (scenario=="global-off"||scenario=="live-off"));
-                   if(privateMode){
-                      if(req.ContainsKey("markdown")||Codec.Pack(req).Contains("小秘密"))leak=true;
-                   }else if(req.Str("markdown")!="小秘密")throw new Exception("missing expected preview");
-                   if(notices==1){
-                      firstId=req.Str("id");
-                      switch(scenario){
-                         case "pause":svc.SetActive(false);break;
-                         case "lock":svc.LockScreen(true);break;
-                         case "unlock":svc.LockScreen(true);svc.LockScreen(false);break;
-                         case "resume":svc.SetActive(false);svc.SetActive(true);break;
-                         case "contact":settings.Contact="另一位";svc.Apply(settings);break;
-                         case "remove":File.Delete(key);break;
-                         case "revoke":grant(false,true);break;
-                         case "disable":grant(true,false);break;
-                         case "global-off":global(false);break;
-                         case "muted":File.WriteAllText(prefs,"notifications=0\n");break;
-                         case "local-change":settings.Preview=false;svc.Apply(settings);break;
-                         case "rotate":token=Guid.NewGuid().ToString("N");set("127.0.0.1");File.SetLastWriteTimeUtc(key,DateTime.UtcNow.AddSeconds(1));break;
-                      }
-                      Wire.Send(io,"{\"ok\":false,\"error\":\"busy\"}\n");
-                   }else{
-                      if(req.Str("id")!=firstId||firstId=="")changedId=true;
-                      Wire.Send(io,"{\"ok\":true}\n");
-                   }
+                   if(req.Str("token")!=token || req.Str("source")!=Island.Id || req.Str("method")!="status" || req.Count!=4)
+                      throw new Exception("only host status queries, never notices");
+                   status++;
+                   if(status==2 && scenario=="mid-lock")svc.LockScreen(true);
+                   if(status==2 && scenario=="mid-off")global(false);
+                   if(status==2 && scenario=="mid-disable")grant(true,false);
+                   Wire.Send(io,Codec.Pack(new{ok=!(scenario=="lost" && status>=2),preview=!(scenario=="live-off" && status>=2)})+"\n");
                 }
              }
           });
           try{
              bool sent=svc.CheckBatch(new Batch{Count=1,Brief="小秘密"});
-             bool retry=new[]{"normal","local-off","live-off","global-off"}.Contains(scenario);
-             Check(sent==retry && notices==(retry?2:1),scenario+" send count");
-             Check(!leak && !changedId && (!retry||status==2),scenario+" privacy and fresh status");
+             Check(sent==(scenario!="bad-peer"),scenario+" publish");
+             switch(scenario){
+                case "pause":svc.SetActive(false);break;
+                case "lock":svc.LockScreen(true);break;
+                case "unlock":svc.LockScreen(true);svc.LockScreen(false);break;
+                case "resume":svc.SetActive(false);svc.SetActive(true);break;
+                case "contact":settings.Contact="另一位";svc.Apply(settings);break;
+                case "remove":File.Delete(key);break;
+                case "revoke":grant(false,true);break;
+                case "disable":grant(true,false);break;
+                case "global-off":global(false);break;
+                case "muted":File.WriteAllText(prefs,"notifications=0\n");break;
+                case "local-change":settings.Preview=false;svc.Apply(settings);break;
+                case "rotate":token=Guid.NewGuid().ToString("N");set("127.0.0.1");File.SetLastWriteTimeUtc(key,DateTime.UtcNow.AddSeconds(1));break;
+                case "unpin":File.WriteAllText(pins,"[]");break;
+                case "unknown-script":code+="\n// edited";grant(true,true);break;
+                case "other":File.WriteAllText(other,Codec.Pack(new{source_grant=new{Loopback="http://127.0.0.1:"+PanelServer.Port+"/pianai/status"}}));break;
+                case "other-write":File.WriteAllText(other,Codec.Pack(new{source_grant=new{LoopbackActions=new{url="http://localhost:"+PanelServer.Port+"/pianai/status"}}}));break;
+             }
+             var reply=svc.CheckPanel("status") as Json;
+             Check(reply!=null && !Codec.Pack(reply).Contains("青禾") && !Codec.Pack(reply).Contains(token),scenario+" no identity or secrets");
+             Check(reply.ContainsKey("line")== (scenario=="normal") && (scenario!="normal" || reply.Str("line")=="小秘密"),scenario+" text policy");
+             var quick=svc.LocalFrame();
+             if(scenario=="normal"){
+                Check(quick!=null && quick.Text=="小秘密" && svc.StillValid(quick),"live preview in-process");
+             }else{
+                Check(quick==null || quick.Text=="新消息",scenario+" no sensitive strip");
+             }
+             if(scenario=="normal"){
+                string id=reply.Str("serial");
+                Check(id.Length==32 && !svc.Test(),"demo cannot replace normal");
+                Check(svc.CheckBatch(new Batch{Count=1,Brief="再来一条"}),"replace");
+                Check(!svc.StillValid(quick),"stale preview rejected on replacement");
+                Check(!(svc.CheckPanel("dismiss:"+id) as Json).Flag("accepted"),"stale serial");
+                var recent=svc.CheckPanel("status") as Json;
+                Check(recent.Str("line")=="再来一条" && !Codec.Pack(recent).Contains("小秘密"),"no history");
+                var dismissed=svc.CheckPanel("dismiss:"+recent.Str("serial")) as Json;
+                Check(dismissed.Flag("accepted") && !dismissed.Flag("recent") && !dismissed.ContainsKey("line"),"dismiss by serial");
+                Check(!svc.WantsQuick() && svc.LocalFrame()==null,"manual dismissal clears local strip");
+                Check(!Codec.Pack(svc.CheckPanel("status")).Contains("再来一条"),"no redisplay");
+                Check(svc.Test() && (svc.CheckPanel("status") as Json).Str("line")=="今晚月亮很好看。","demo isolated");
+                var control=svc.CheckPanel("setup") as Json;
+                Check(!control.ContainsKey("line") && !Codec.Pack(control).Contains("月亮"),"never return a preview on POST");
+             }
+             if(scenario=="global-off" || scenario=="mid-off"){
+                global(true);Check(!(svc.CheckPanel("status") as Json).ContainsKey("line"),"don't resurrect private body");
+             }
              if(scenario=="revoke" || scenario=="disable" || scenario=="remove" || scenario=="lock"){
                 bool opened=false;svc.ShowSettings=()=>opened=true;
                 using(var panel=new PanelServer(svc.CheckPanel,c=>true)){
@@ -225,7 +275,7 @@ namespace PianAi {
                    foreach(var cmd in new[]{"setup","test","pause","resume"})
                       Check(Send(p,Cmd("POST","action",p,"",Codec.Pack(new{command=cmd}))).Contains("403"),"revoked POST "+cmd);
                 }
-                Check(!opened && notices==1 && svc.GetSettings().Active,"no side effect");
+                Check(!opened && svc.GetSettings().Active,"no side effect");
              }
              if(scenario=="normal"){
                 bool opened=false;svc.ShowSettings=()=>opened=true;
@@ -239,26 +289,59 @@ namespace PianAi {
              Interlocked.Exchange(ref done,1);
              try{Check(server.Wait(3500),"server stopped");}finally{
                 listener.Stop();
-                foreach(var file in new[]{key,record,prefs,config})if(File.Exists(file))File.Delete(file);
+                foreach(var file in new[]{key,record,prefs,config,pins,other})if(File.Exists(file))File.Delete(file);
                 Directory.Delete(keys);Directory.Delete(grants);Directory.Delete(folder);
              }
           }
        }
     }
+    static void Quick(){
+       Check(!QuickFrame.Regular(0,-1),"first read proves no cadence");
+       Check(QuickFrame.Regular(5100,100),"visible cadence");
+       Check(!QuickFrame.Regular(60020,20),"suppressed cadence");
+       Check(!QuickFrame.Regular(1300,1000),"bursts do not imply visibility");
+       Check(QuickFrame.CanHandOff(5370,80,4950,true),"routine handoff after render delay");
+       Check(!QuickFrame.CanHandOff(5100,80,4950,true),"allow a frame before handing off");
+       Check(!QuickFrame.CanHandOff(5500,80,4950,false),"background read is not a paint");
+       Check(!QuickFrame.CanHandOff(14000,80,4950,true),"resume overdue preview");
+       Check(!QuickFrame.CanHandOff(9000,6000,4950,true),"no stale handoff");
+       var monitor=new System.Drawing.Rectangle(-1920,0,1920,1080);
+       Check(QuickDock.Covers(monitor,monitor),"fullscreen on left screen");
+       Check(!QuickDock.Covers(new System.Drawing.Rectangle(-1920,0,1920,1040),monitor),"ordinary window");
+       foreach(int x in new[]{-1920,-1100,-155})foreach(int y in new[]{0,455,1010})
+       foreach(int width in new[]{96,180,456})foreach(int size in new[]{32,56,80}){
+          var island=new System.Drawing.Rectangle(x,y,140,33);
+          var a=QuickDock.Place(island,monitor,width,size,9);
+          var frame=new System.Drawing.Rectangle(a.X,a.Y,width,size);
+          Check(monitor.Contains(frame) && !frame.IntersectsWith(island),"strip on screen");
+       }
+       foreach(int x in new[]{-1920,-42}){
+          var island=new System.Drawing.Rectangle(x,260,42,292);
+          var a=QuickDock.Place(island,monitor,312,38,6);
+          var frame=new System.Drawing.Rectangle(a.X,a.Y,312,38);
+          Check(monitor.Contains(frame) && !frame.IntersectsWith(island),"side dock");
+       }
+    }
     static void MockHost(string root){
        Sources();
        foreach(var test in new[]{"normal","pause","lock","unlock","resume","contact","revoke","remove","disable","muted",
-          "local-off","local-change","live-off","global-off","rotate","at-write"})Retry(root,test);
+          "local-off","local-change","live-off","global-off","rotate","at-write","lost","unpin","unknown-script","other","other-write","mid-lock","mid-off","mid-disable","bad-peer"})DisplayCase(root,test);
     }
     static void Main(string[] args){
+        entry=Path.GetFullPath(args[1]);
        try{
           string root=Path.GetFullPath(args[0]);Directory.CreateDirectory(root);
-          Rules();Server();MockHost(root);
+          Quick();Rules();Server();MockHost(root);
           var p=new Preferences{Active=true,Contact="青禾",Preview=true};
           string path=Path.Combine(root,"synthetic.bin");p.Save(path);p.Save(path);
           Check(Preferences.Load(path).Contact=="青禾" && !File.ReadAllText(path).Contains("青禾"),"local protect");
           p.Preview=true;p.Save(path);
-          Check(Preferences.Load(path).Preview,"preview preference retained");
+          Check(Preferences.Load(path).Preview && Preferences.Load(path).Quick,"preferences retained");
+          p.Quick=false;p.Save(path);Check(!Preferences.Load(path).Quick,"local opt out");
+          var old=Encoding.UTF8.GetBytes(Codec.Pack(new{contact="青禾",active=true,preview=true,toast=true}));
+          File.WriteAllText(path,Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(old,null,System.Security.Cryptography.DataProtectionScope.CurrentUser)));
+          var prior=Preferences.Load(path);
+          Check(!prior.Quick && prior.Preview && prior.Active && prior.UseToast && prior.Contact==p.Contact,"previous opt-in untouched");
           Check(typeof(Preferences).GetField("KeepMinimized",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)==null,"no automatic window manipulation");
           File.Delete(path);
           Check(HostPrefs.Status(root)=="install","no plugin");

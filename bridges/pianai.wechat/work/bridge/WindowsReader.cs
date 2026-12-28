@@ -14,8 +14,8 @@ namespace PianAi {
  internal sealed class ChatSnapshot {
     internal string Phase="unavailable";
     internal Reading Row;
-    internal IntPtr Handle,TrayWindow;
-    internal bool Hidden,Linked,Anchored;
+    internal IntPtr Handle,TrayWindow,EmptyWindow;
+    internal bool Hidden,InTray,Linked,Anchored;
     internal bool IsRunning;
  }
  internal sealed partial class WechatReader {
@@ -57,6 +57,52 @@ namespace PianAi {
     }
     static readonly int OwnSession=Process.GetCurrentProcess().SessionId;
     static void Release(object v){if(v!=null&&Marshal.IsComObject(v))try{Marshal.ReleaseComObject(v);}catch{}}
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window,uint kind);
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+    static bool CanRestore(IntPtr w){
+       var popup=GetLastActivePopup(w);
+       return IsWindowEnabled(w) && !IsHungAppWindow(w) &&
+          (popup==IntPtr.Zero || popup==w || !IsWindowVisible(popup));
+    }
+    // A stale native restore can leave one drawing surface with no Qt controls.
+    // Never treat an interactive tab, a child from a different process, or an
+    // arbitrary empty pane as a candidate. This test reads no UI text.
+    internal static bool RenderOnly(int kind,bool hasId,bool leaf,string nativeClass,bool own,bool fullSize){
+       return kind==50033 && !hasId && leaf && own && fullSize && !String.IsNullOrEmpty(nativeClass) &&
+          nativeClass.IndexOf("Render",StringComparison.Ordinal)>=0;
+    }
+    static bool EmptyTree(IUIAutomation automation,IUIAutomationElement root,IntPtr w){
+       IUIAutomationCondition title=null,content=null,any=null;
+       IUIAutomationElementArray direct=null;
+       IUIAutomationElement child=null,nested=null;
+       try{
+          title=automation.CreatePropertyCondition(30003,50037);
+          content=automation.CreateNotCondition(title);
+          direct=root.FindAll(TreeScope.TreeScope_Children,content);
+          if(direct==null || direct.Length==0)return true;
+          if(direct.Length!=1)return false;
+          child=direct.GetElement(0);
+          if(child==null || child.CurrentControlType!=50033)return false;
+          var pane=child.CurrentNativeWindowHandle;
+          if(pane==IntPtr.Zero || pane==w || GetAncestor(pane,1)!=w || !IsWindowVisible(pane))return false;
+          int pid,other;
+          if(GetWindowThreadProcessId(w,out pid)==0 || GetWindowThreadProcessId(pane,out other)==0 ||
+             pid!=other || root.CurrentProcessId!=pid || child.CurrentProcessId!=pid)return false;
+          Rect top,inner;
+          if(!GetWindowRect(w,out top) || !GetWindowRect(pane,out inner))return false;
+          var cls=new StringBuilder(160);
+          if(GetClassName(pane,cls,cls.Capacity)==0)return false;
+          any=automation.CreateTrueCondition();
+          nested=child.FindFirst(TreeScope.TreeScope_Children,any);
+          return RenderOnly(child.CurrentControlType,!String.IsNullOrEmpty(child.CurrentAutomationId),
+            nested==null,cls.ToString(),GetAncestor(pane,2)==w && child.CurrentIsOffscreen==0,
+            top.Right>top.Left && top.Bottom>top.Top &&
+            (inner.Right-inner.Left)>.75*(top.Right-top.Left) && (inner.Bottom-inner.Top)>.75*(top.Bottom-top.Top));
+       }finally{Release(nested);Release(any);Release(child);Release(direct);Release(content);Release(title);}
+    }
     // No desktop name scan. Every lookup starts at a WeChat top-level handle; the
     // session row is resolved using the exact accessibility ID, never by OCR or scrolling.
     internal ChatSnapshot Check(string who,Func<bool> active=null) {
@@ -73,7 +119,7 @@ namespace PianAi {
        if(api==null)api=new CUIAutomation();
        IUIAutomationCondition listById=null,cellById=null,cellByType=null,filter=null;
        int found=0,mainCount=0;
-       IntPtr hiddenRoot=IntPtr.Zero;
+       IntPtr hiddenRoot=IntPtr.Zero,emptyRoot=IntPtr.Zero;
        bool canLink=false,hasList=false,uncertain=false;
        try {
           listById=api.CreatePropertyCondition(AutomationId,"session_list");
@@ -99,7 +145,10 @@ namespace PianAi {
                if(list!=null)hasList=true;
                if(list!=null&&found==0 && snap.Phase!="silent")snap.Phase="missing";
                cells=(list??root).FindAll(Below,filter);
-               if(cells==null||cells.Length==0)continue;
+               if(cells==null||cells.Length==0){
+                  if(main && !hidden && list==null && CanRestore(w) && EmptyTree(api,root,w))emptyRoot=w;
+                  continue;
+               }
                found+=cells.Length;
                if(found>1){DropLink();snap.Phase="duplicate";snap.Row=null;snap.Handle=IntPtr.Zero;return snap;}
                cell=cells.GetElement(0);
@@ -112,7 +161,7 @@ namespace PianAi {
                   cell.CurrentProcessId!=root.CurrentProcessId || (active!=null && !active()))continue;
                var reading=MatchRules.Row(who,check,label,help);
                if(reading==null){snap.Phase="silent";continue;}
-               snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=hidden;
+               snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=hidden;snap.InTray=!visible;
                if(main && list!=null){
                   Link(w,root,ref cell);canLink=cell==null;
                }
@@ -138,13 +187,15 @@ namespace PianAi {
        snap.Anchored=canLink && linkedCell!=null;
        if(mainCount==1 && hiddenRoot!=IntPtr.Zero && !hasList && snap.Row==null && snap.Phase!="duplicate"){
           snap.TrayWindow=hiddenRoot;snap.Hidden=true;
+       }else if(!uncertain && mainCount==1 && emptyRoot!=IntPtr.Zero && !hasList && found==0 && snap.Row==null){
+          snap.EmptyWindow=emptyRoot;
        }
        return snap;
     }
     // Only an explicit click in the local settings can request a visible
     // window. Ask the verified client itself to show its main window. A
     // successful request alone says nothing about whether the row is readable.
-    internal static bool ShowForLink(IntPtr expected,object gate,Func<bool> allowed){
+    internal static bool ShowForLink(IntPtr expected,object gate,Func<bool> allowed,bool empty=false){
        if(expected==IntPtr.Zero || gate==null || allowed==null || !allowed())return false;
        IUIAutomation check=null;
        IUIAutomationElement main=null;
@@ -165,7 +216,7 @@ namespace PianAi {
                 }
              }finally{Release(root);}
           }
-          if(main==null)return false;
+          if(main==null || !CanRestore(expected) || (empty && (IsZoomed(expected) || !EmptyTree(check,main,expected))))return false;
           pattern=main.GetCurrentPattern(10009) as IUIAutomationWindowPattern;
           if(pattern==null)return false;
           using(var process=Process.GetProcessById(pid)){
@@ -173,7 +224,7 @@ namespace PianAi {
              lock(gate){
                 int current;
                 if(!allowed() || process.HasExited || GetWindowThreadProcessId(expected,out current)==0 ||
-                   current!=pid || (IsWindowVisible(expected) && !IsIconic(expected)))return false;
+                   current!=pid || !CanRestore(expected) || (IsWindowVisible(expected) && !IsIconic(expected))!=empty)return false;
                 pattern.SetWindowVisualState(WindowVisualState.WindowVisualState_Normal);
              }
           }

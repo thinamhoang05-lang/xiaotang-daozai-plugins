@@ -1,4 +1,4 @@
-param([string]$Mode = "all")
+param([string]$Mode = "all", [string]$PluginDir = "..\..\plugins\pianai.wechat")
 $ErrorActionPreference = "Stop"
 $base = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $base
@@ -23,7 +23,9 @@ if ($Mode -eq 'library'){
 if ($Mode -eq "test"){
     & $csc @flags @refs /define:CHECKS /out:tmp\checks.exe @libs work\tests\EngineTests.cs
     if ($LASTEXITCODE) {throw 'Test compile failed'}
-    & .\tmp\checks.exe tmp\fixtures
+    $entry=Join-Path $PluginDir 'main.js'
+    if(!(Test-Path -LiteralPath $entry -PathType Leaf)){throw 'Pass the 1.1.0 plugin directory as -PluginDir'}
+    & .\tmp\checks.exe tmp\fixtures (Resolve-Path -LiteralPath $entry).Path
     exit $LASTEXITCODE
 }
 

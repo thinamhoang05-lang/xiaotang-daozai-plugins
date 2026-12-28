@@ -70,7 +70,7 @@ namespace PianAi {
              if(p.HasExited || !LinkedIdentity(w,root,id) || (active!=null && !active()))return false;
              var reading=MatchRules.Row(who,id,label,help);
              if(reading==null)return false;
-             snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=true;
+             snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=true;snap.InTray=!IsWindowVisible(w);
              linkAt=Stopwatch.GetTimestamp();snap.Anchored=snap.Linked=true;snap.TrayWindow=IntPtr.Zero;
              return true;
           }

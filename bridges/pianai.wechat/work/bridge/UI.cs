@@ -98,14 +98,15 @@ namespace PianAi {
        C<TextBox>("Target").Clear();
        Txt("Hint",p.Contact==""?"和电脑微信聊天列表里的名字完全一致":"已选 1 位联系人，输入新备注即可更换");
        C<CheckBox>("Preview").IsChecked=p.Preview;
+       C<CheckBox>("Quick").IsChecked=p.Quick;
        C<CheckBox>("Toast").IsChecked=p.UseToast;
     }
     void Save(){
        var p=service.GetSettings();var previous=p.Copy();
        string who=C<TextBox>("Target").Text.Trim();if(who!="")p.Contact=who;
        if(!MatchRules.Valid(p.Contact)){Tell("请填写完整的微信备注名。");C<TextBox>("Target").Focus();return;}
-       p.Active=true;p.Preview=C<CheckBox>("Preview").IsChecked==true;p.UseToast=C<CheckBox>("Toast").IsChecked==true;
-       if(previous.Active && previous.Contact==p.Contact && previous.Preview==p.Preview && previous.UseToast==p.UseToast){LoadFields();Tell("设置已保存。");return;}
+       p.Active=true;p.Quick=C<CheckBox>("Quick").IsChecked==true;p.Preview=C<CheckBox>("Preview").IsChecked==true;p.UseToast=C<CheckBox>("Toast").IsChecked==true;
+       if(previous.Active && previous.Quick==p.Quick && previous.Contact==p.Contact && previous.Preview==p.Preview && previous.UseToast==p.UseToast){LoadFields();Tell("设置已保存。");return;}
        if(!service.Apply(p)){Tell("无法保存，请把完整文件夹放在可写的本机目录。");return;}
        LoadFields();
        Update(service.GetState());
@@ -116,7 +117,7 @@ namespace PianAi {
        opening=true;C<Button>("Test").IsEnabled=false;
        try{
          bool success=await Task.Run(()=>service.Test());
-         Tell(success?"岛仔已接收这条测试提醒。没有发送微信消息。":"测试未送达，请先授权本机通知来源并开启提醒总开关。");
+         Tell(success?"请看收起的岛。测试文字会自动消失。":"请先连上岛仔并开启常驻显示。测试不会盖住当前来信。");
        }finally{opening=false;C<Button>("Test").IsEnabled=true;}
     }
     internal void Show(){
@@ -131,7 +132,7 @@ namespace PianAi {
        bool host=s.Host;
        bool source=host||s.SourceFound;
        bool alert=false;
-       string title="只等一个人的消息",desc="有来信时在岛上轻轻提醒，其余时间留给视频。";
+       string title="只等一个人的消息",desc="新消息直接显示在岛上，平时不显示文字。";
        switch(s.Phase){
          case "paused":title="提醒已暂停";desc="恢复时从新消息开始，暂停期间的消息不会补发。";break;
          case "warm":title="正在连接微信";desc="正在检查会话列表，首次连接只记住当前未读数。";break;
@@ -145,8 +146,8 @@ namespace PianAi {
          case "disabled":title="通知总开关已关闭";desc="在岛仔设置里打开消息提醒总开关即可恢复。";alert=true;break;
          case "missing":title="还没找到这个会话";desc="核对备注，让该聊天出现在微信主窗口的最近列表。无需打开对话。";alert=true;break;
          case "ready":
-            title=s.Recent?"刚收到新消息":s.Linked?"托盘中 · 正在等来信":"正在等来信";
-            desc=s.Linked?"已连接指定会话，新增未读会提醒。":s.Hidden?"微信已收起，指定会话仍可读取。":
+            title=s.Recent?"有一条新消息":s.InTray?"托盘中 · 正在等来信":s.Hidden?"最小化中 · 正在等来信":"正在等来信";
+            desc=s.InTray?"微信窗口已隐藏，仍在检查指定会话的新增未读。":s.Hidden?"微信仍在任务栏。想收进托盘，打开微信后点 ×。":
                s.Anchored?"已匹配 1 个会话。现在可以点微信的 ×。":"已匹配 1 个会话，正在检查未读变化。";break;
        }
        if(s.Active && s.TrayHidden && s.Host && s.Phase!="toast"){
@@ -154,20 +155,24 @@ namespace PianAi {
           desc="打开微信聊天列表，等这里显示「正在等来信」后点 ×。";
        }
        if(s.Active && s.Host && s.DeliveryFailed && s.ListReady){
-          title="上次提醒未送达";alert=true;
-          desc="会话已连接。请用下方的「测试提醒」检查岛仔是否接收。";
+          title="暂时无法显示消息";alert=true;
+          desc="请确认岛仔中偏爱已开启常驻显示，且只授权了一个偏爱数据源。";
        }
-       Visible("RecoverTray",s.Active&&s.TrayHidden&&s.Host);
-       string trayHint=s.Linked?"微信在托盘中，指定会话的未读数仍可读取。":
-          s.Anchored?"已连接。微信自动标为已读的消息不会触发提醒。":
+       if(s.Active && s.EmptyMain && s.Host){
+          title="微信窗口未显示聊天列表";alert=true;
+          desc="点下方按钮重新打开微信。等这里显示「正在等来信」后，就可以点 ×。";
+       }
+       Visible("RecoverTray",s.Active&&(s.TrayHidden||s.EmptyMain)&&s.Host);
+       string trayHint=s.InTray?"偏爱不会把微信拉回任务栏。":
+          s.Anchored?"点 × 后不拉回微信。自动标为已读的消息不会触发提醒。":
           s.ListReady?"已匹配会话，暂时无法保留托盘连接。":
           "先让指定会话出现在微信聊天列表中，连接后再点 ×。";
        Txt("TrayHint",s.Active?trayHint:"连接后，微信收进托盘时仍会检查指定会话的未读变化。");
        bool receipt=s.Active && s.Host && (s.DeliveryFailed||s.AcknowledgedMs>=0);
        Visible("Receipt",receipt);
        if(receipt){
-          Txt("Receipt",s.DeliveryFailed?"上次提醒未送达，请检查岛仔连接。":
-              "上次提醒已送达岛仔 · 从检测到确认用时 "+s.AcknowledgedMs+" 毫秒");
+          Txt("Receipt",s.DeliveryFailed?"暂时无法显示消息，请检查岛仔连接。":
+              "岛仔上次读取提醒 · 从检测到读取用时 "+s.AcknowledgedMs+" 毫秒");
           C<TextBlock>("Receipt").Foreground=Color(s.DeliveryFailed?"#F6C780":"#8DE6BB");
        }
        Visible("PluginInfo",!linked);
@@ -179,10 +184,10 @@ namespace PianAi {
        Visible("CopyPath",!linked);
        C<Button>("CopyPath").Content=s.Plugin=="grant"?"复制地址":s.Plugin=="enable"?"打开岛仔":"复制路径";
        Txt("StepTwo",host?"✓   通知来源已连接":source?"2   核对连接":"2   授权本机通知");
-       Txt("SourceInfo",host?"即时提醒由岛仔显示，可在下方测试。":source?"已找到授权，请检查岛仔、提醒总开关和插件是否开启。":"在「消息提醒 → 本机通知来源」填入 ID，名称填「偏爱」，再点「授权来源」。");
+       Txt("SourceInfo",host?"收起岛仔后，最新消息会显示在常驻位。":source?"已找到授权，请检查岛仔、提醒总开关和插件是否开启。":"在「消息提醒 → 本机通知来源」填入 ID，名称填「偏爱」，再点「授权来源」。");
        Visible("CopyId",!source);
        bool preview=C<CheckBox>("Preview").IsChecked==true;
-       Txt("PreviewHint",!preview?"关闭后只提示来信，不显示姓名和内容。":s.HostPreview?"摘要只送给岛仔，验证码等敏感内容会遮住。":"还需在岛仔「消息提醒」开启「显示通知正文」。");
+       Txt("PreviewHint",!preview?"关闭后只提示来信，不显示姓名和内容。":s.HostPreview?"岛上只留最新一条，验证码等敏感内容会遮住。":"还需在岛仔「消息提醒」开启「显示通知正文」。");
        bool toast=C<CheckBox>("Toast").IsChecked==true;
        Visible("Permit",toast&&!s.ToastAllowed);
        Txt("ToastHint",!toast?"仅留意指定会话的新增未读。":s.ToastSeen?"已收到过 Windows 提供的微信通知。":"仅取微信通知文字作为补充，其他应用的正文不读取。");
@@ -190,7 +195,7 @@ namespace PianAi {
        C<Button>("Pause").Content=s.Active?"暂停":"恢复";
        C<Button>("Save").Content=s.Active?"保存设置":"保存并开启";
        Visible("Extra",s.ListReady&&s.Active);
-       Txt("ExtraText",s.ListReady&&s.Active?"点 × 收进托盘，右键心形图标可退出。":"不保存聊天记录。点 × 收进托盘，右键心形图标可退出。");
+       Txt("ExtraText",s.ListReady&&s.Active?"偏爱点 × 收进托盘，右键心形图标可退出。":"不保存聊天记录。点 × 收进托盘，右键心形图标可退出。");
        if(DateTime.Now>=hintExpiry){
           string msg=s.ReadError?"无法解密旧配置，请重新填写本机备注。":!s.Serving?"插件状态端口不可用，请退出多开的接入端。":s.Fullscreen&&s.AvoidBrowser?"看视频时请关「全屏时隐藏」和「常用浏览器」避让。":s.Fullscreen?"看全屏视频时，需在岛仔里关闭「全屏时隐藏」。":s.AvoidBrowser?"网页上只剩细线时，请关「常用浏览器」避让。":s.Active?"后台仅处理新消息，不会自动发送或回复。":"备注只保存到这台电脑，随时可以清除。";
           Txt("Feedback",msg);
@@ -200,6 +205,7 @@ namespace PianAi {
  }
  internal static class AppMain {
     static Service bridge;
+    static QuickStrip quick;
     static Forms.NotifyIcon tray;
     static SettingsUI form;
     static Application app;
@@ -222,12 +228,34 @@ namespace PianAi {
        art=new IconHolder();tray=new Forms.NotifyIcon{Icon=art.Value,Text="偏爱 · 岛仔插件"};
        var menu=new Forms.ContextMenuStrip();
        menu.Items.Add("偏爱设置",null,(s,e)=>Invoke(form.Show));
-       menu.Items.Add("测试提醒",null,(s,e)=>Invoke(()=>{form.Show();form.Test();}));
+       menu.Items.Add("测试显示",null,(s,e)=>Invoke(()=>{form.Show();form.Test();}));
        var toggle=menu.Items.Add("暂停提醒",null,(s,e)=>Invoke(()=>{var p=bridge.GetSettings();if(!bridge.SetActive(!p.Active))form.Show();}));
        menu.Opening+=(s,e)=>{var st=bridge.GetState();toggle.Enabled=st.Bound;toggle.Text=st.Active?"暂停提醒":"恢复提醒";};
        menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出接入端",null,(s,e)=>Invoke(Exit));
        tray.ContextMenuStrip=menu;tray.MouseClick+=(s,e)=>{if(e.Button==Forms.MouseButtons.Left)Invoke(form.Show);};
        tray.Visible=true;
+    }
+    // One-way health signals for the upgrader. Never expose a name or a
+    // line in diagnostics. These events carry only connection state.
+    static void ReportStartup(string[] args){
+       if(args.Length!=3 || args[0]!="--background" || args[1]!="--verify" ||
+          !System.Text.RegularExpressions.Regex.IsMatch(args[2],@"\A[a-f0-9]{32}\z"))return;
+       string key=@"Local\PianAi.Line.Start."+args[2];
+       Task.Run(()=>{
+          try{
+             using(var loaded=EventWaitHandle.OpenExisting(key))
+             using(var linked=EventWaitHandle.OpenExisting(key+".match")){
+                for(int i=0;i<240;i++){
+                   var s=bridge.GetState();
+                   if(s.Serving && s.Host && s.Preview && s.HostPreview && bridge.PanelReads>0){
+                      loaded.Set();
+                      if(s.ListReady || s.Phase=="toast"){linked.Set();return;}
+                   }
+                   Thread.Sleep(100);
+                }
+             }
+          }catch(WaitHandleCannotBeOpenedException){}catch(UnauthorizedAccessException){}catch(ObjectDisposedException){}
+       });
     }
     [STAThread] static void Main(string[] args){
        string dir=AppDomain.CurrentDomain.BaseDirectory;
@@ -250,7 +278,8 @@ namespace PianAi {
           form.Win.Icon=System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(art.Value.Handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
           var events=ThreadPool.RegisterWaitForSingleObject(activate,(s,t)=>Invoke(form.Show),null,-1,false);
           SystemEvents.SessionSwitch+=OnSession;
-          bridge.Start();form.Show();
+          bridge.Start();quick=new QuickStrip(bridge);ReportStartup(args);
+          if(Array.IndexOf(args,"--background")<0)form.Show();
           app.Run();
           events.Unregister(null);
           SystemEvents.SessionSwitch-=OnSession;
@@ -262,6 +291,7 @@ namespace PianAi {
           MessageBox.Show("偏爱暂时无法启动。请确认文件夹已完整解压，且当前账户可以写入。\n错误类型  "+e.GetType().Name,"偏爱");
 #endif
        }finally{
+          if(quick!=null)quick.Dispose();
           if(bridge!=null)bridge.Dispose();
           if(tray!=null){tray.Visible=false;tray.Dispose();}
           if(art!=null)art.Dispose();
