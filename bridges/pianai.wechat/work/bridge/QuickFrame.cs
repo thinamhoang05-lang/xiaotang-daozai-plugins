@@ -38,14 +38,19 @@ namespace PianAi {
              if(!WantsQuick())return null;
              rev=latest.Revision;id=latest.Serial;ep=epoch;
           }
-          if(!Authorize(ep,rev).HasValue || !HostPrefs.CanDisplay(directory))return null;
+          bool? before=Authorize(ep,rev);
+          if(!before.HasValue || !HostPrefs.CanDisplay(directory))return null;
           var live=host.Status();
           if(!live.Flag("ok"))return null;
           lock(gate){
              if(!WantsQuick() || id!=latest.Serial || ep!=epoch || rev!=latest.Revision)return null;
              bool? enabled=Authorize(ep,rev);
              if(!enabled.HasValue || !HostPrefs.CanDisplay(directory))return null;
-             if(!enabled.Value || !live.Flag("preview") || !state.HostPreview)latest.ForgetText();
+             // A cached false from the slower diagnostics poll must not erase
+             // a new, freshly authorized line after the preview switch is restored.
+             bool allowed=before.Value && enabled.Value && live.Flag("preview");
+             if(settings.Preview)state.HostPreview=allowed;
+             if(!allowed)latest.ForgetText();
              long now=watch.ElapsedMilliseconds;
              latest.Tick(now);
              if(!latest.Visible)return null;
@@ -60,7 +65,8 @@ namespace PianAi {
     internal bool StillValid(QuickFrame frame){
        lock(gate){
           return frame!=null && WantsQuick() && latest.Serial==frame.Id &&
-                 (frame.Text=="新消息" || (state.Preview && state.HostPreview && latest.Text==frame.Text));
+                 (frame.Text=="新消息" ? String.IsNullOrEmpty(latest.Text) || latest.Text=="新消息" :
+                  state.Preview && state.HostPreview && latest.Text==frame.Text);
        }
     }
  }

@@ -8,7 +8,7 @@ namespace PianAi {
  internal sealed class State {
     internal bool Active,Bound,Host,Preview,HostPreview,Fullscreen,AvoidBrowser,Recent,ToastAllowed,ToastSeen,UseToast,Hidden,ListReady,Serving,ReadError;
     internal string Phase="first",Plugin="install";
-    internal bool TrayHidden,EmptyMain,SourceFound,Linked,Anchored,InTray,DeliveryFailed;
+    internal bool TrayHidden,EmptyMain,SourceFound,Linked,Anchored,InTray,DeliveryFailed,NoSummary;
     internal long AcknowledgedMs=-1;
     internal Json ForPanel(bool accepted) {
        // This must remain an allow-list: no name, text, access tokens or settings paths.
@@ -47,7 +47,14 @@ namespace PianAi {
        SetState(settings);
     }
     internal Preferences GetSettings(){lock(gate)return settings.Copy();}
-    internal State GetState(){lock(gate)return state.Copy();}
+    internal State GetState(){
+       lock(gate){
+          var result=state.Copy();
+          result.NoSummary=latest.Visible && !latest.Demo && state.Preview && state.HostPreview &&
+             String.Equals(latest.Text,"新消息",StringComparison.Ordinal);
+          return result;
+       }
+    }
     internal void Start(){
        panelUp=panel.Start();
        var t=new Thread(Work);t.IsBackground=true;t.Name="PianAi dispatcher";t.SetApartmentState(ApartmentState.MTA);t.Start();
@@ -94,12 +101,25 @@ namespace PianAi {
        }
     }
     bool Publish(Batch batch,int ep,string revision,bool demo){
-       if(!Authorize(ep,revision).HasValue)return false;
+       var initial=Authorize(ep,revision);
+       if(!initial.HasValue)return false;
+       if(batch.Upgrade)lock(gate){if(!latest.Awaiting(batch.EventId,revision))return true;}
        var live=host.Status();
        lock(gate){
           bool? permit=Authorize(ep,revision);
           if(!permit.HasValue || !live.Flag("ok") || !HostPrefs.CanDisplay(directory))return false;
-          if(!latest.Replace(batch.Brief,permit.Value && live.Flag("preview"),revision,batch.Opened,demo))return false;
+          bool show=initial.Value && permit.Value && live.Flag("preview");
+          if(settings.Preview)state.HostPreview=show;
+          if(batch.Upgrade){
+             if(!latest.Awaiting(batch.EventId,revision))return true;
+             if(!show){latest.ForgetText();return true;}
+             if(latest.Supply(batch,revision)){
+                // The island may have consumed the placeholder only.
+                lastLineRead=-1;state.DeliveryFailed=false;
+             }
+             return true;
+          }
+          if(!latest.Replace(batch.Brief,show,revision,batch.Opened,demo,batch.EventId))return false;
           lastLineRead=-1;state.Recent=true;state.AcknowledgedMs=-1;state.DeliveryFailed=false;
           return true;
        }
@@ -115,7 +135,9 @@ namespace PianAi {
           latest.Tick(watch.ElapsedMilliseconds);state.Recent=latest.Visible;
           if(!latest.Visible)return state.ForPanel(true);
           ep=epoch;revision=latest.Revision;
-          if(!Authorize(ep,revision).HasValue){ClearLine();return state.ForPanel(false);}
+          var entered=Authorize(ep,revision);
+          if(!entered.HasValue){ClearLine();return state.ForPanel(false);}
+          if(!entered.Value)latest.ForgetText();
        }
        var live=host.Status();
        lock(gate){
@@ -241,7 +263,12 @@ namespace PianAi {
              bool connected=ret.Flag("ok")&&prefs.Alerts&&prefs.Plugin=="ready" && generation!="" && generation==host.Generation(directory);
              reset=reset||connected!=hostOk;
              hostOk=connected;hostPreview=hostOk&&prefs.Preview&&ret.Flag("preview");
-             if(!hostPreview)lock(gate){if(epoch==ep)latest.ForgetText();}
+             lock(gate){
+                if(epoch==ep){
+                   state.HostPreview=hostPreview;
+                   if(!hostPreview)latest.ForgetText();
+                }
+             }
              nextHost=now+(enabled?3000:1800);
           }
           if(reset){
@@ -283,8 +310,9 @@ namespace PianAi {
                 else if(row.Row!=null){
                    unavailableSince=-1;
                    int count=filter.Delta(row.Row);
-                   if(count>0)merge.Add("list",row.Row.Brief,count,now);
+                   merge.Observe(row.Row,count,now);
                 } else {
+                   if(!(row.Linked && row.Anchored && phase=="silent"))merge.LoseRow();
                    // Avoid re-alerts after a long gap. Preserve a baseline for short Qt redraws.
                    if(phase=="missing"){
                       filter.Missing(DateTime.Now);
@@ -315,6 +343,7 @@ namespace PianAi {
                 Func<bool> active=()=>ticket==Volatile.Read(ref widgetTicket) && current();
                 job=Task.Run(()=>{try{
                    if(!active())return new ChatSnapshot();
+                   currentReader.PreviewAllowed=()=>active() && GetState().HostPreview && Authorize(ep,generation)==true;
                    return scan==null?currentReader.Check(target,active):scan(currentReader,target);
                 }catch{return new ChatSnapshot();}});
                 SignalOnCompletion(job);
@@ -346,7 +375,7 @@ namespace PianAi {
           }
           lock(gate){
              if(epoch==ep && !stop){
-               state.Plugin=prefs.Plugin;state.Host=hostOk;state.HostPreview=hostPreview;state.Fullscreen=prefs.FullScreen;state.AvoidBrowser=prefs.AvoidBrowser;
+               state.Plugin=prefs.Plugin;state.Host=hostOk;state.Fullscreen=prefs.FullScreen;state.AvoidBrowser=prefs.AvoidBrowser;
                state.Serving=panelUp;state.SourceFound=host.HasCredential;state.ToastAllowed=access;state.ToastSeen=toastSeen;
                state.ListReady=listReady;state.Hidden=hidden;
                state.Linked=linked;state.Anchored=anchored;state.InTray=inTray;

@@ -159,7 +159,7 @@ namespace PianAi {
                // Recheck if the list moved while it was being read.
                if(cell.CurrentAutomationId!=check || cell.CurrentClassName!="mmui::ChatSessionCell" ||
                   cell.CurrentProcessId!=root.CurrentProcessId || (active!=null && !active()))continue;
-               var reading=MatchRules.Row(who,check,label,help);
+               var reading=ReadCell(cell,root.CurrentProcessId,who,check,label,help,active);
                if(reading==null){snap.Phase="silent";continue;}
                snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=hidden;snap.InTray=!visible;
                if(main && list!=null){

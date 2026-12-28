@@ -57,7 +57,7 @@ namespace PianAi {
     internal string Brief="";
     internal string Stamp="";
  }
- internal static class MatchRules {
+ internal static partial class MatchRules {
     static readonly Regex badge=new Regex(@"^(?:\[(?<n>[0-9]{1,5})\+?\s*条(?:未读(?:消息)?)?\]|\[(?<n>[1-9]\d{0,4})\+?\]|【(?<n>[0-9]{1,5})\+?\s*条(?:未读(?:消息)?)?】|(?:有\s*)?(?<n>[0-9]{1,5})\+?\s*条(?:未读(?:消息)?|新消息)|未读(?:消息)?[：:\s]*(?<n>[0-9]{1,5})|(?<n>[0-9]{1,5})\+?\s*unread(?: messages?)?|\[(?<n>[0-9]{1,5})\+?\s*messages?\])$",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase);
     static readonly Regex stamp=new Regex(@"^(?:(?:今天|昨天|前天|周[一二三四五六日]|星期[一二三四五六日天]|Yesterday|Today)\s*)?(?:(?:上午|下午|清晨|凌晨|晚上|中午)\s*)?[0-2]?[0-9]:[0-5][0-9](?:\s*[AP]M)?$|^(?:昨天|前天|周[一二三四五六日]|星期[一二三四五六日天]|Yesterday|Today|(?:\d{4}[/.-])?\d{1,2}[/.-]\d{1,2})$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     static readonly Regex pieces=new Regex(@"^\[(?<n>[1-9]\d{0,4})\+?\s*(?:条(?:未读(?:消息)?)?)?\]\s*(?<text>.+)$",RegexOptions.CultureInvariant);
@@ -86,7 +86,7 @@ namespace PianAi {
        if(String.IsNullOrWhiteSpace(brief))return "";
        string clean=Summarize(brief);
        if(clean=="收到一条含敏感信息的消息")return "含敏感信息的消息";
-       if(clean=="收到一条新消息")return "新消息";
+       if(Placeholder(clean))return "新消息";
        // Keep literals, never allow the canvas binding syntax to expand input.
        return clean.Replace("{","｛").Replace("}","｝");
     }
@@ -107,6 +107,9 @@ namespace PianAi {
           string mark=lines[0].Substring(who.Length).Replace("已置顶","").Replace("消息免打扰","").Trim(' ', '，', ',');
           if(mark.Length==0||Badge(mark)>0){
              unread=Math.Max(unread,Badge(mark));lines.RemoveAt(0);sawName=true;
+          } else {
+             var inline=lines[0].Substring(who.Length).TrimStart(' ', '，', ',');
+             if(pieces.IsMatch(inline)){lines[0]=inline;sawName=true;}
           }
        }
        if(!sawName)return null;
@@ -117,10 +120,17 @@ namespace PianAi {
           if(n>0){unread=Math.Max(unread,n);continue;}
           var prefix=pieces.Match(part);
           if(prefix.Success && detail.Length==0){unread=Math.Max(unread,int.Parse(prefix.Groups["n"].Value));part=prefix.Groups["text"].Value;}
-          if(stamp.IsMatch(part)){time=part;continue;}
+          if(stamp.IsMatch(part)){
+             if(time!="" && detail=="")detail=time;
+             time=part;continue;
+          }
+          if(MatchRules.Placeholder(part))continue;
           if(detail=="")detail=part;
        }
-       return new Reading{Count=unread,Brief=Summarize(detail),Stamp=time};
+       var confirmed=new Reading{Count=unread,Brief=Summarize(detail),Stamp=time};
+       if(confirmed.Count>0 && Placeholder(confirmed.Brief))
+          Supplement(confirmed,who,help,false);
+       return confirmed;
     }
     internal static bool Toast(string who,string app,IEnumerable<string> lines,out string text){
        text="";
@@ -136,6 +146,7 @@ namespace PianAi {
              if(++used>12)return false;
              detail.Add(values.Current);
           }
+          if(detail.Count>1)detail.RemoveAll(s=>Placeholder(s)||Badge(s)>0);
           text=Summarize(String.Join(" ",detail));
           return text.Length>0;
        }
@@ -163,38 +174,73 @@ namespace PianAi {
           return 1;
        }
        if(row.Count>before.Count)return Math.Min(999,row.Count-before.Count);
-       if(row.Count==before.Count && row.Count>=99 && row.Brief!=before.Brief)return 1;
+       if(row.Count==before.Count && row.Count>=99 && row.Brief!=before.Brief && !MatchRules.Placeholder(before.Brief))return 1;
        return 0;
     }
  }
  internal sealed class Batch {
     internal int Count;
     internal string Brief="";
-    internal long Opened,Due;
+    internal long Opened,Due,EventId;
+    internal bool Upgrade;
  }
  internal sealed class Batcher {
-    private sealed class Seen {internal string Text,Channel;internal long Until;internal int Count;}
+    private sealed class Seen {internal string Text,Channel;internal long Until,Id;internal int Count;}
     readonly List<Seen> marks=new List<Seen>();
     Batch pending;
-    internal void CancelPending(){pending=null;}
+    long nextId,activeId,rowId,rowAt;
+    int rowCount;
+    string rowStamp;
+    bool waiting;
+    internal void LoseRow(){rowId=0;rowCount=0;rowAt=0;rowStamp=null;}
+    internal void CancelPending(){pending=null;activeId=0;waiting=false;LoseRow();}
     internal long Due {get{return pending==null?long.MaxValue:pending.Due;}}
-    internal void Add(string from,string brief,int n,long now){
-       if(n<=0 || String.IsNullOrWhiteSpace(brief))return;
+    // Row, toast and action serials are independent. An enrichment is only
+    // valid for the last accepted event, and never creates a new alert.
+    void Improve(long id,string brief,long now){
+       if(!waiting || id==0 || id!=activeId || !MatchRules.HasText(brief))return;
+       if(pending==null)pending=new Batch{EventId=id,Upgrade=true,Opened=now,Due=now};
+       if(pending.EventId!=id)return;
+       pending.Brief=brief;waiting=false;
+       foreach(var m in marks)if(m.Id==id)m.Text=brief;
+    }
+    internal void Observe(Reading row,int delta,long now){
+       if(row==null || row.Count<=0 || String.IsNullOrWhiteSpace(row.Brief)){LoseRow();return;}
+       if(delta>0){
+          var id=Add("list",row.Brief,delta,now);
+          LoseRow();
+          if(waiting && id!=0 && id==activeId && MatchRules.Placeholder(row.Brief)){
+             rowId=id;rowCount=row.Count;rowStamp=row.Stamp;rowAt=now;
+          }
+          return;
+       }
+       if(rowId==0)return;
+       if(rowId!=activeId || !waiting || row.Count!=rowCount || now<rowAt || now-rowAt>30000 ||
+           (now-rowAt>2000 && !String.IsNullOrEmpty(rowStamp) && !String.IsNullOrEmpty(row.Stamp) && rowStamp!=row.Stamp)){
+          LoseRow();return;
+       }
+       if(MatchRules.HasText(row.Brief)){Improve(rowId,row.Brief,now);LoseRow();}
+    }
+    internal long Add(string from,string brief,int n,long now){
+       if(n<=0 || String.IsNullOrWhiteSpace(brief))return 0;
        marks.RemoveAll(x=>x.Until<now||x.Count<=0);
        foreach(var other in marks){
           if(other.Channel==from || other.Count<=0)continue;
-          if(other.Text!=brief && other.Text!="收到一条新消息" && brief!="收到一条新消息")continue;
+          if(other.Text!=brief && !MatchRules.Placeholder(other.Text) && !MatchRules.Placeholder(brief))continue;
           int paired=Math.Min(n,other.Count);other.Count-=paired;n-=paired;
-          if(n==0)return;
+          if(n==0){
+             if(other.Count==0 && MatchRules.Placeholder(other.Text) && MatchRules.HasText(brief))
+                Improve(other.Id,brief,now);
+             return other.Id;
+          }
        }
-       marks.Add(new Seen{Text=brief,Channel=from,Until=now+5000,Count=n});
+       activeId=++nextId;waiting=MatchRules.Placeholder(brief);LoseRow();
+       marks.Add(new Seen{Text=brief,Channel=from,Until=now+5000,Count=n,Id=activeId});
        if(marks.Count>32)marks.RemoveAt(0);
-       if(pending==null)pending=new Batch{Opened=now};
+       if(pending==null || pending.Upgrade)pending=new Batch{Opened=now};
        pending.Count=Math.Min(999,pending.Count+n);
-       pending.Brief=brief;
-       // Only one display slot exists. The most recent reading supersedes
-       // an earlier one immediately, including messages in the same burst.
-       pending.Due=now;
+       pending.EventId=activeId;pending.Brief=brief;pending.Due=now;
+       return activeId;
     }
     internal Batch Pop(long now){
        marks.RemoveAll(x=>x.Until<now || x.Count<=0);
@@ -203,7 +249,7 @@ namespace PianAi {
        if(now-b.Due>5000)return null;
        return b;
     }
-    internal void Reset(){pending=null;marks.Clear();}
+    internal void Reset(){CancelPending();marks.Clear();}
  }
 
  // No storage, history or timer for an actual incoming message. Called only
@@ -214,18 +260,30 @@ namespace PianAi {
     internal string Text {get;private set;}
     internal long Opened {get;private set;}
     internal bool Demo {get;private set;}
+    long waiting;
+    internal bool Awaiting(long id,string revision){
+       return id>0 && Visible && !Demo && Revision==revision && waiting==id;
+    }
+    internal bool Supply(Batch late,string revision){
+       if(!Awaiting(late.EventId,revision) || !late.Upgrade || !MatchRules.HasText(late.Brief))return false;
+       string safe=MatchRules.DisplayText(late.Brief);
+       if(!MatchRules.HasText(safe))return false;
+       Text=safe;waiting=0;return true;
+    }
     internal bool Visible {get{return !String.IsNullOrEmpty(Serial);}}
-    internal bool Replace(string brief,bool preview,string revision,long now,bool demo){
+    internal bool Replace(string brief,bool preview,string revision,long now,bool demo,long eventId=0){
        if(demo && Visible && !Demo)return false;
        var safe=MatchRules.DisplayText(brief);
        if(safe.Length==0 || String.IsNullOrEmpty(revision))return false;
        Demo=demo;Serial=Guid.NewGuid().ToString("N");Revision=revision;Opened=now;
-       Text=preview?safe:"";return true;
+       Text=preview?safe:"";
+       waiting=(!demo && preview && MatchRules.Placeholder(safe))?eventId:0;
+       return true;
     }
-    internal void ForgetText(){Text="";}
-    internal void Clear(){Serial=Revision=Text="";Demo=false;Opened=0;}
+    internal void ForgetText(){Text="";waiting=0;}
+    internal void Clear(){Serial=Revision=Text="";Demo=false;Opened=0;waiting=0;}
     internal void Tick(long now){if(Demo && now-Opened>=13000)Clear();}
-    internal void Read(bool keep){if(!Demo&&!keep)Clear();}
+    internal void Read(bool keep){if(!Demo){waiting=0;if(!keep)Clear();}}
     internal bool Dismiss(string serial){
        if(!Visible || Serial!=serial)return false;
        Clear();return true;

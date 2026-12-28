@@ -76,7 +76,10 @@ namespace PianAi {
        var script=package.Str("source").Replace("\r\n","\n");
        using(var sha=System.Security.Cryptography.SHA256.Create()){
           string hash=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(script))).Replace("-","");
-          return hash==ScriptHash;
+          // The original local preview build used the same manifest version.
+          // It was never distributed by the marketplace. No other script is eligible.
+          return hash==ScriptHash || (!j.Flag("from_market") &&
+              hash=="EB412CADEAE4E190B62CCFD1BDD0B8FEEB1FA79487428065C50B5249C164C9A9");
        }
     }
     // Daozai multiplexes local readers. Only the pinned, known script may

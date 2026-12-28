@@ -68,8 +68,16 @@ namespace PianAi {
              if(root==null || !LinkedIdentity(w,root,id) || (active!=null && !active()))return false;
              string label=linkedCell.CurrentName,help=linkedCell.CurrentHelpText;
              if(p.HasExited || !LinkedIdentity(w,root,id) || (active!=null && !active()))return false;
-             var reading=MatchRules.Row(who,id,label,help);
-             if(reading==null)return false;
+             var reading=ReadCell(linkedCell,linkedPid,who,id,label,help,active);
+             if(p.HasExited || !LinkedIdentity(w,root,id) || (active!=null && !active()))return false;
+             if(reading==null){
+                // A redraw can briefly leave an empty Name. Keep the verified
+                // COM reference for at most two seconds, never its old content.
+                if(!LinkGrace() || !String.IsNullOrWhiteSpace(linkedCell.CurrentName))return false;
+                snap.Phase="silent";snap.Handle=w;snap.Hidden=true;
+                snap.Anchored=snap.Linked=true;snap.TrayWindow=IntPtr.Zero;
+                return true;
+             }
              snap.Phase="ready";snap.Row=reading;snap.Handle=w;snap.Hidden=true;snap.InTray=!IsWindowVisible(w);
              linkAt=Stopwatch.GetTimestamp();snap.Anchored=snap.Linked=true;snap.TrayWindow=IntPtr.Zero;
              return true;

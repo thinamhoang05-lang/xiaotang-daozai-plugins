@@ -187,7 +187,8 @@ namespace PianAi {
        Txt("SourceInfo",host?"收起岛仔后，最新消息会显示在常驻位。":source?"已找到授权，请检查岛仔、提醒总开关和插件是否开启。":"在「消息提醒 → 本机通知来源」填入 ID，名称填「偏爱」，再点「授权来源」。");
        Visible("CopyId",!source);
        bool preview=C<CheckBox>("Preview").IsChecked==true;
-       Txt("PreviewHint",!preview?"关闭后只提示来信，不显示姓名和内容。":s.HostPreview?"岛上只留最新一条，验证码等敏感内容会遮住。":"还需在岛仔「消息提醒」开启「显示通知正文」。");
+       Txt("PreviewHint",!preview?"关闭后只提示来信，不显示姓名和内容。":!s.HostPreview?"还需在岛仔「消息提醒」开启「显示通知正文」。":
+          s.NoSummary?"微信暂时只提供未读数，收到摘要后会补上正文。":"岛上只留最新一条，验证码等敏感内容会遮住。");
        bool toast=C<CheckBox>("Toast").IsChecked==true;
        Visible("Permit",toast&&!s.ToastAllowed);
        Txt("ToastHint",!toast?"仅留意指定会话的新增未读。":s.ToastSeen?"已收到过 Windows 提供的微信通知。":"仅取微信通知文字作为补充，其他应用的正文不读取。");
@@ -245,14 +246,20 @@ namespace PianAi {
           try{
              using(var loaded=EventWaitHandle.OpenExisting(key))
              using(var linked=EventWaitHandle.OpenExisting(key+".match")){
-                for(int i=0;i<240;i++){
-                   var s=bridge.GetState();
-                   if(s.Serving && s.Host && s.Preview && s.HostPreview && bridge.PanelReads>0){
-                      loaded.Set();
-                      if(s.ListReady || s.Phase=="toast"){linked.Set();return;}
+                EventWaitHandle ready=null;
+                try{
+                   EventWaitHandle.TryOpenExisting(key+".quick",out ready);
+                   for(int i=0;i<750;i++){
+                      var s=bridge.GetState();
+                      if(s.Serving && s.Host && s.Preview && s.HostPreview && s.Active && s.Bound){
+                         if(ready!=null && bridge.GetSettings().Quick)ready.Set();
+                         bool matched=s.ListReady || s.Phase=="toast";
+                         if(matched)linked.Set();
+                         if(bridge.PanelReads>0){loaded.Set();if(matched)return;}
+                      }
+                      Thread.Sleep(100);
                    }
-                   Thread.Sleep(100);
-                }
+                }finally{if(ready!=null)ready.Dispose();}
              }
           }catch(WaitHandleCannotBeOpenedException){}catch(UnauthorizedAccessException){}catch(ObjectDisposedException){}
        });

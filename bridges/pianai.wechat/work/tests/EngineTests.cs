@@ -19,6 +19,66 @@ namespace PianAi {
     static System.Collections.Generic.IEnumerable<string> OtherParty(){
        yield return "另一个联系人";throw new Exception("unrelated body read");
     }
+    static void LateText(){
+       const string generic="收到一条新消息";
+       var stub=Sample("青禾\n[1条]\n新消息\n20:11");
+       var ready=Sample("青禾\n[1条]\n一会图书馆见\n20:11");
+       Check(MatchRules.Placeholder(stub.Brief),"missing text");
+       Check(Sample("青禾\n新消息\n[1条]\n一会图书馆见").Brief==ready.Brief,"generic before body");
+       Check(Sample("青禾\n[1条] 新消息\n一会图书馆见").Brief==ready.Brief,"placeholder after count");
+       Check(Sample("青禾[1条] 一会图书馆见\n20:11").Brief==ready.Brief,"inline preview");
+       Check(Sample("青禾\n[1条]\n18:30\n20:11").Brief=="18:30","time as message");
+       Check(MatchRules.Row("青禾","session_item_青禾","青禾\n[1条]\n20:11","消息预览：一会图书馆见").Brief==ready.Brief,"preview metadata");
+       foreach(var item in new[]{"[草稿] 不要显示","双击打开聊天","已置顶","青禾","[5条] 别的消息","无关一\n无关二","18:23","[1条]","新消息"})
+          Check(!MatchRules.Supplement(stub,"青禾",item,true),"reject unrelated supplemental material");
+       Check(!MatchRules.Supplement(stub,"青禾","未确认属性",false),"unlabelled help");
+       Check(MatchRules.Supplement(stub,"青禾","消息预览：验证码 123456",true) && !stub.Brief.Contains("123456"),"late OTP blocked");
+       string t;
+       Check(MatchRules.Toast("青禾","微信",new[]{"青禾","新消息","周末见"},out t) && t=="周末见","toast skip boilerplate");
+       foreach(string source in new[]{"list","toast"}){
+          var q=new Batcher();
+          var id=q.Add(source,generic,1,100);
+          var initial=q.Pop(100);
+          Check(!initial.Upgrade && initial.EventId==id,"generic first");
+          q.Add(source=="list"?"toast":"list","周末见",1,350);
+          var late=q.Pop(350);
+          Check(late!=null && late.Upgrade && late.EventId==id && late.Brief=="周末见","second source completes first");
+          q.Reset();q.Add(source,generic,1,200);q.Add(source=="list"?"toast":"list","周末见",1,202);
+          var combined=q.Pop(202);
+          Check(combined.Count==1 && !combined.Upgrade && combined.Brief=="周末见","one cycle merges before paint");
+       }
+       foreach(string mode in new[]{"normal","hidden","read","keep","off","dismiss","wrong-rev","newer","draft","dropped","later","unseen","count-changed"}){
+          var q=new Batcher();var f=new ChangeFilter();
+          f.Delta(Sample("青禾\n已读"));
+          var missing=Sample("青禾\n[1条]\n20:11");
+          q.Observe(missing,f.Delta(missing),200);
+          var first=q.Pop(200);
+          var slot=new MessageLine();
+          Check(slot.Replace(first.Brief,mode!="off","rev",first.Opened,false,first.EventId),"first alert");
+          string serial=slot.Serial;
+          Check(slot.Text=="新消息" || mode=="off","initial placeholder");
+          if(mode=="hidden")slot.ForgetText();
+          if(mode=="read" || mode=="keep")slot.Read(mode=="keep");
+          if(mode=="dismiss")slot.Dismiss(serial);
+          if(mode=="newer")slot.Replace("更新一条",true,"rev",300,false,first.EventId+1);
+          if(mode=="dropped")q.LoseRow();
+          if(mode=="unseen")q.Reset();
+          if(mode=="count-changed")q.Observe(Sample("青禾\n[2条]"),0,300);
+          long now=mode=="later"?31500:421;
+          var row=mode=="draft"?Sample("青禾\n[1条]\n[草稿] 新内容"):ready;
+          q.Observe(row,f.Delta(row),now);
+          var update=q.Pop(now);
+          bool completed=update!=null && slot.Supply(update,mode=="wrong-rev"?"other":"rev");
+          Check(completed==(mode=="normal"),mode+" eligibility");
+          if(completed)Check(slot.Text==ready.Brief&&slot.Serial==serial && slot.Opened==200,"inline text stable id/time");
+          else Check(slot.Text!=ready.Brief,"no stale restoration");
+          q.Observe(row,0,now+20);Check(q.Pop(now+20)==null,"at most one update");
+       }
+       var order=new Batcher();
+       order.Add("list",generic,1,10);order.Pop(10);
+       order.Add("list","新到的",1,50);order.Pop(50);
+       order.Add("toast","迟到的",1,80);Check(order.Pop(80)==null,"older text cannot replace latest");
+    }
     static void Rules(){
        Check(WechatReader.RenderOnly(50033,false,true,"FixtureRender",true,true),"single bare native renderer");
        Check(!WechatReader.RenderOnly(50000,false,true,"FixtureRender",true,true),"normal button");
@@ -261,6 +321,22 @@ namespace PianAi {
                 Check(!svc.WantsQuick() && svc.LocalFrame()==null,"manual dismissal clears local strip");
                 Check(!Codec.Pack(svc.CheckPanel("status")).Contains("再来一条"),"no redisplay");
                 Check(svc.Test() && (svc.CheckPanel("status") as Json).Str("line")=="今晚月亮很好看。","demo isolated");
+                var generic=new Batch{Brief="收到一条新消息",EventId=7,Count=1};
+                var late=new Batch{Brief="迟到的正文",EventId=7,Upgrade=true};
+                Check(svc.CheckBatch(generic) && svc.GetState().NoSummary,"summarize absent body");
+                var mark=svc.CheckPanel("status") as Json;
+                var oldFrame=svc.LocalFrame();
+                Check(oldFrame!=null && oldFrame.Text=="新消息" && mark.Str("line")=="新消息","badge fallback on both routes");
+                Check(svc.CheckBatch(late) && !svc.GetState().NoSummary,"late text accepted");
+                var improved=svc.CheckPanel("status") as Json;
+                Check(!svc.StillValid(oldFrame) && svc.LocalFrame().Text=="迟到的正文","obsolete generic frame invalid");
+                Check(improved.Str("line")=="迟到的正文" && improved.Str("serial")==mark.Str("serial"),"fill same serial");
+                Check(svc.CheckBatch(generic),"second badge");
+                global(false);svc.LocalFrame();global(true);
+                Check(svc.CheckBatch(late) && !(svc.CheckPanel("status") as Json).ContainsKey("line"),"no re-entry after preview disabled");
+                Check(svc.CheckBatch(generic),"new badge after toggle");
+                Check(svc.CheckBatch(new Batch{Brief="最新正文",Count=1,EventId=8}),"replacement wins");
+                Check(svc.CheckBatch(late) && svc.LocalFrame().Text=="最新正文","prior event cannot supply current");
                 var control=svc.CheckPanel("setup") as Json;
                 Check(!control.ContainsKey("line") && !Codec.Pack(control).Contains("月亮"),"never return a preview on POST");
              }
@@ -331,7 +407,7 @@ namespace PianAi {
         entry=Path.GetFullPath(args[1]);
        try{
           string root=Path.GetFullPath(args[0]);Directory.CreateDirectory(root);
-          Quick();Rules();Server();MockHost(root);
+          Quick();Rules();LateText();Server();MockHost(root);
           var p=new Preferences{Active=true,Contact="青禾",Preview=true};
           string path=Path.Combine(root,"synthetic.bin");p.Save(path);p.Save(path);
           Check(Preferences.Load(path).Contact=="青禾" && !File.ReadAllText(path).Contains("青禾"),"local protect");
