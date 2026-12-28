@@ -69,7 +69,7 @@ namespace PianAi {
        object x;return obj!=null && obj.TryGetValue(name,out x)?x as Json:null;
     }
     internal bool Keep;
-    internal const string ScriptHash="EB412CADEAE4E190B62CCFD1BDD0B8FEEB1FA79487428065C50B5249C164C9A9";
+    internal const string ScriptHash="F28A01EC1B9144B5056096EC408387E9B53FA37DB29F5648EF075BB0A93B33A8";
     static bool ScriptMatches(Json j){
        var package=Child(j,"package");
        if(Child(package,"manifest").Str("version")!="1.1.0")return false;

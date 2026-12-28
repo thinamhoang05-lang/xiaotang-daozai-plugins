@@ -57,14 +57,17 @@ for(const hostPreview of [false,true])for(const fullscreen of [true,false])for(c
   assert(!v.pinned.primary);
  }
  for(const a of v.status.actions){
-    const res=context.action({...i,action:a});safe(res);assert.equal(res.request.body.command,a.id);
-    assert.deepEqual(Object.keys(res.request.body).sort(),a.id==='dismiss'?['command','serial']:['command']);
+    const isDismiss=a.id.startsWith('dismiss-');
+    if(isDismiss){assert.equal(a.id,'dismiss-'+serial);assert.equal(a.id.length,40);}
+    const res=context.action({...i,action:a});safe(res);assert.equal(res.request.body.command,isDismiss?'dismiss':a.id);
+    if(isDismiss)assert.equal(res.request.body.serial,serial);
+    assert.deepEqual(Object.keys(res.request.body).sort(),isDismiss?['command','serial']:['command']);
     assert(!JSON.stringify(res.request).includes('周末见'));
     const write={...JSON.parse(i.source.text),accepted:true};delete write.line;
-    if(a.id==="dismiss"||a.id==="pause")write.recent=false;
+    if(isDismiss||a.id==="pause")write.recent=false;
     const after=context.action({...i,action:{...a,lastWrite:{status:200,body:write}}});
     safe(after);assert(!after.request);
-    if(a.id==='dismiss'||a.id==='pause')assert(!JSON.stringify(after).includes('周末见'));
+    if(isDismiss||a.id==='pause')assert(!JSON.stringify(after).includes('周末见'));
  }
  cases++;
 }
@@ -81,9 +84,9 @@ for(const bad of [{},{source:{status:'offline'}},{source:{status:'ready',text:'{
 }
 const make=line=>context.refresh(input('ready',{line,recent:true})).pinned.canvas.nodes[0]?.text;
 for(const [line,expected] of [
- ['应急\n{amount} \u202e 晚安','应急 ｛amount｝ 晚安'],['[草稿] 不显示',undefined],
+ ['应急\n{amount} \u202e 晚安','应急 ｛amount｝ 晚安'],['[草稿] 不显示','新消息'],
  ['验证码 012345','含敏感信息的消息'],['[图片]','[图片]'],['我在 123456 等你','我在 •••• 等你'],
- ['\n \n',undefined],['x'.repeat(513),undefined],[null,undefined],['今晚要一起看电影吗？🌷','今晚要一起看电影吗？🌷']
+ ['\n \n','新消息'],['x'.repeat(513),'新消息'],[null,'新消息'],['今晚要一起看电影吗？🌷','今晚要一起看电影吗？🌷']
 ])assert.equal(make(line),expected);
 const first=input("ready",{recent:true});const next=input("ready",{recent:true,line:"下一条",serial:'4'.repeat(32)});
 assert.equal(context.refresh(first).pinned.canvas.nodes[0].text,'周末见');
@@ -91,6 +94,48 @@ assert.equal(context.refresh({...first,now:first.now+24*3600000}).pinned.canvas.
 assert.equal(context.refresh(next).pinned.canvas.nodes[0].text,'下一条');
 assert(!JSON.stringify(context.refresh(next)).includes('周末见'));
 assert(!context.action({...first,action:{id:"unknown"}}).request);
-for(const bad of ['','1','a'.repeat(33),{},'A'.repeat(32),null])assert(!context.action({...input('ready',{recent:true,serial:bad}),action:{id:'dismiss'}}).request);
-for(const id of ['test','pause','dismiss','resume','privacy'])assert(!context.action({...first,action:{id,lastWrite:{error:"offline"}}}).request);
-console.log('PASS '+cases+' plugin states plus controls, text safety, privacy and persistence');
+
+// The displayed action belongs to A. Daozai fetches B immediately before
+// dispatching that old click, and the old button must never dismiss B.
+const button=x=>context.refresh(x).status.actions.find(a=>a.label==='收起消息');
+const press=(row,id,more={})=>context.action({...row,action:{id,...more}});
+const firstButton=button(first),secondButton=button(next);
+assert.equal(firstButton.id,'dismiss-'+serial);
+assert.equal(secondButton.id,'dismiss-'+'4'.repeat(32));
+assert.equal(firstButton.id.length,40);
+const stale=press(next,firstButton.id);
+assert(!stale.request);
+assert.equal(stale.pinned.canvas.nodes[0].text,'下一条');
+assert.equal(stale.status.actions.find(a=>a.label==='收起消息').id,secondButton.id);
+assert(!press(first,"dismiss").request);
+assert(!press(input('ready',{recent:false}),firstButton.id).request);
+const same=press(first,firstButton.id);
+assert.equal(same.request.method,'POST');
+assert.deepEqual(JSON.parse(JSON.stringify(same.request.body)),{command:'dismiss',serial});
+const b=JSON.parse(next.source.text);
+const denied=press(first,firstButton.id,{lastWrite:{status:200,body:{...b,accepted:false,line:undefined}}});
+assert(!denied.request);
+assert.equal(denied.pinned.canvas.nodes[0].text,'新消息');
+assert.equal(denied.status.actions.find(a=>a.label==='收起消息').id,secondButton.id);
+const late=press(next,firstButton.id,{lastWrite:{status:200,body:{...b,accepted:true,recent:false}}});
+assert(!late.request);
+assert.equal(late.pinned.canvas.nodes[0].text,'下一条');
+for(const bad of ['','1','a'.repeat(33),{},'A'.repeat(32),null,serial+'\n',undefined,'0'.repeat(31)+'-']){
+ const malformed=input('ready',{recent:true,serial:bad});
+ assert(!button(malformed));
+ assert(!press(malformed,'dismiss-'+String(bad)).request);
+ assert(!press(first,'dismiss-'+String(bad)).request);
+}
+for(const phase of ['ready','toast'])for(const key of ['preview','hostPreview']){
+ const on=context.refresh(input(phase,{recent:true}));
+ assert.equal(on.pinned.canvas.nodes[0].text,'周末见');
+ for(const flag of [false,true]){
+   const output=context.refresh(input(phase,{recent:true,[key]:flag,line:flag?undefined:'周末见'}));
+   assert(!JSON.stringify(output).includes('周末见'));
+   assert.equal(output.pinned.canvas.nodes[0].text,'新消息');
+   assert.equal(output.pinned.side_canvas.nodes[0].text,'新消息');
+   assert.equal(output.status.expires_at-output.status.observed_at,20);
+ }
+}
+for(const id of ['test','pause',firstButton.id,'resume','privacy'])assert(!press(first,id,{lastWrite:{error:"offline"}}).request);
+console.log('PASS '+cases+' plugin states plus A/B refresh races, privacy toggles, fallback labels, controls and persistence');
